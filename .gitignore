@@ -1,0 +1,18 @@
+# Binaries
+ckb
+ckb.exe
+build/bin/
+*.app
+
+# Session / local
+gemini/
+.gemini/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+*.db
+*.db-wal
+*.db-shm
+dispatch.lock

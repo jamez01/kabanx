@@ -1,0 +1,907 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"ckb/internal/gitutil"
+	"ckb/internal/notify"
+	"ckb/internal/paths"
+	"ckb/internal/provider"
+	"ckb/internal/store"
+	"ckb/internal/term"
+)
+
+type StatusSnapshot struct {
+	Paused        bool     `json:"paused"`
+	MaxWorkers    int      `json:"max_workers"`
+	ActiveWorkers int      `json:"active_workers"`
+	RunningTasks  []string `json:"running_tasks"`
+	LastTickAt    int64    `json:"last_tick_at"`
+	LastMessage   string   `json:"last_message"`
+	ClaudePath    string   `json:"claude_path"`
+	ClaudeFound   bool     `json:"claude_found"`
+}
+
+type Engine struct {
+	store      *store.Store
+	term       *term.Manager
+	dbPath     string
+	logsDir    string
+	tickEvery  time.Duration
+	onChange   func(eventName string)
+	mu         sync.Mutex
+	paused     bool
+	maxWorkers int
+	running       map[string]bool               // taskID -> true
+	workerCancels map[string]context.CancelFunc // taskID -> cancel func
+	lastTickAt    int64
+	lastMsg    string
+	claudePath string
+	wakeCh      chan struct{}
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	discMu      sync.Mutex
+	discStatus  DiscoveryStatus
+	discCancel  context.CancelFunc
+	discLogPath string
+}
+
+func New(s *store.Store, dbPath string, maxWorkers int, onChange func(eventName string)) *Engine {
+	if maxWorkers <= 0 {
+		maxWorkers = 3
+	}
+	logsDir := paths.LogsDir()
+	_ = os.MkdirAll(logsDir, 0o755)
+	claudePath, _ := paths.FindClaudeCLI()
+
+	return &Engine{
+		store:      s,
+		dbPath:     dbPath,
+		logsDir:    logsDir,
+		tickEvery:  10 * time.Second,
+		onChange:   onChange,
+		paused:     false,
+		maxWorkers: maxWorkers,
+		running:       make(map[string]bool),
+		workerCancels: make(map[string]context.CancelFunc),
+		claudePath:    claudePath,
+		wakeCh:     make(chan struct{}, 1),
+	}
+}
+
+func (e *Engine) Start(ctx context.Context) {
+	// Recover any tasks left in 'running' status from a prior crash/restart.
+	if recovered, err := e.store.RecoverOrphanedRunning(); err != nil {
+		log.Printf("engine: orphan recovery failed: %v", err)
+	} else if len(recovered) > 0 {
+		log.Printf("engine: recovered %d orphaned running task(s): %v", len(recovered), recovered)
+		e.setLastMessage(fmt.Sprintf("Recovered %d orphaned running task(s)", len(recovered)))
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	e.mu.Lock()
+	e.cancel = cancel
+	e.mu.Unlock()
+
+	e.wg.Add(1)
+	go e.loop(ctx)
+}
+
+// SetTermManager attaches a PTY session manager so workers run interactively
+// inside each task card's Terminal tab.
+func (e *Engine) SetTermManager(tm *term.Manager) {
+	e.mu.Lock()
+	e.term = tm
+	e.mu.Unlock()
+}
+
+// CancelTaskWorker cancels an actively running worker process for taskID.
+// Returns true if a running worker was found and cancelled.
+func (e *Engine) CancelTaskWorker(taskID string) bool {
+	e.mu.Lock()
+	cancel, ok := e.workerCancels[taskID]
+	e.mu.Unlock()
+	if !ok || cancel == nil {
+		return false
+	}
+	cancel()
+	e.setLastMessage(fmt.Sprintf("Stopping worker for %s...", taskID))
+	e.emit("engine:status")
+	return true
+}
+
+func (e *Engine) Stop() {
+	e.mu.Lock()
+	cancel := e.cancel
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	e.wg.Wait()
+}
+
+func (e *Engine) SetPaused(paused bool) {
+	e.mu.Lock()
+	e.paused = paused
+	if paused {
+		e.lastMsg = "Manager paused"
+	} else {
+		e.lastMsg = "Manager resumed"
+	}
+	e.mu.Unlock()
+	e.emit("engine:status")
+	if !paused {
+		e.TriggerTick()
+	}
+}
+
+func (e *Engine) SetMaxWorkers(n int) {
+	if n < 1 {
+		n = 1
+	}
+	if n > 16 {
+		n = 16
+	}
+	e.mu.Lock()
+	e.maxWorkers = n
+	e.lastMsg = fmt.Sprintf("Max workers set to %d", n)
+	e.mu.Unlock()
+	e.emit("engine:status")
+	e.TriggerTick()
+}
+
+func (e *Engine) TriggerTick() {
+	select {
+	case e.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) Status() StatusSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	runningList := make([]string, 0, len(e.running))
+	for id := range e.running {
+		runningList = append(runningList, id)
+	}
+	sort.Strings(runningList)
+	return StatusSnapshot{
+		Paused:        e.paused,
+		MaxWorkers:    e.maxWorkers,
+		ActiveWorkers: len(e.running),
+		RunningTasks:  runningList,
+		LastTickAt:    e.lastTickAt,
+		LastMessage:   e.lastMsg,
+		ClaudePath:    e.claudePath,
+		ClaudeFound:   e.claudePath != "",
+	}
+}
+
+func (e *Engine) emit(eventName string) {
+	if e.onChange != nil {
+		e.onChange(eventName)
+	}
+}
+
+func (e *Engine) loop(ctx context.Context) {
+	defer e.wg.Done()
+	ticker := time.NewTicker(e.tickEvery)
+	defer ticker.Stop()
+
+	watchTicker := time.NewTicker(2 * time.Second)
+	defer watchTicker.Stop()
+	lastDataVer, _ := e.store.DataVersion()
+
+	schedTicker := time.NewTicker(60 * time.Second)
+	defer schedTicker.Stop()
+
+	ghPollTicker := time.NewTicker(3 * time.Minute)
+	defer ghPollTicker.Stop()
+
+	// Run initial tick promptly
+	e.tick(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-watchTicker.C:
+			if v, err := e.store.DataVersion(); err == nil && v != lastDataVer {
+				lastDataVer = v
+				e.emit("board:updated")
+				e.tick(ctx)
+			}
+		case <-schedTicker.C:
+			e.checkScheduledDiscovery(ctx)
+		case <-ghPollTicker.C:
+			e.mu.Lock()
+			paused := e.paused
+			e.mu.Unlock()
+			if !paused {
+				go func() {
+					_, _, _ = e.PollGitHubOnce(ctx)
+				}()
+			}
+		case <-ticker.C:
+			e.tick(ctx)
+		case <-e.wakeCh:
+			e.tick(ctx)
+		}
+	}
+}
+
+func (e *Engine) checkScheduledDiscovery(ctx context.Context) {
+	cfg, err := e.store.GetDiscoveryConfig()
+	if err != nil || cfg.ScheduleMode == "" || cfg.ScheduleMode == "off" {
+		return
+	}
+	var interval time.Duration
+	switch cfg.ScheduleMode {
+	case "1h":
+		interval = time.Hour
+	case "4h":
+		interval = 4 * time.Hour
+	case "daily":
+		interval = 24 * time.Hour
+	default:
+		return
+	}
+	now := time.Now().Unix()
+	if now-cfg.LastRunAt < int64(interval.Seconds()) {
+		return
+	}
+	if cfg.ScheduleQuickGH {
+		_ = e.StartQuickGitHubSync(ctx)
+	} else {
+		_ = e.StartDiscovery(ctx, cfg)
+	}
+}
+
+func (e *Engine) tick(ctx context.Context) {
+	e.mu.Lock()
+	paused := e.paused
+	maxWorkers := e.maxWorkers
+	activeCount := len(e.running)
+	e.lastTickAt = time.Now().Unix()
+	e.mu.Unlock()
+
+	if paused {
+		return
+	}
+
+	projects, err := e.store.ListProjects(true)
+	if err != nil {
+		log.Printf("engine: list projects: %v", err)
+		return
+	}
+	activeProjects := make(map[string]store.Project, len(projects))
+	for _, p := range projects {
+		activeProjects[p.Slug] = p
+	}
+
+	allTasks, err := e.store.ListTasks("", "")
+	if err != nil {
+		log.Printf("engine: list tasks: %v", err)
+		return
+	}
+
+	var triageTasks, readyTasks, runningTasks, blockedTasks []store.Task
+	runningByProject := make(map[string]bool)
+	for _, t := range allTasks {
+		if _, ok := activeProjects[t.ProjectSlug]; !ok {
+			continue
+		}
+		switch t.Status {
+		case store.StatusTriage:
+			triageTasks = append(triageTasks, t)
+		case store.StatusReady:
+			readyTasks = append(readyTasks, t)
+		case store.StatusRunning:
+			runningTasks = append(runningTasks, t)
+			runningByProject[t.ProjectSlug] = true
+		case store.StatusBlocked:
+			blockedTasks = append(blockedTasks, t)
+		}
+	}
+
+	discCfg, _ := e.store.GetDiscoveryConfig()
+	autoTriage := discCfg.AutoTriage
+	activeTriage := triageTasks
+	if !autoTriage {
+		activeTriage = nil
+	}
+
+	availableSlots := maxWorkers - activeCount
+	if len(activeTriage) == 0 && (len(readyTasks) == 0 || availableSlots <= 0) {
+		return
+	}
+
+	// Re-resolve claude path in case it was installed after app launch.
+	e.mu.Lock()
+	claudePath := e.claudePath
+	if claudePath == "" {
+		if p, err := paths.FindClaudeCLI(); err == nil {
+			claudePath = p
+			e.claudePath = p
+		}
+	}
+	e.mu.Unlock()
+
+	// Stage 1: Manager decision pass when auto-triage is enabled & triage exists OR ready exceeds slots.
+	var pickedIDs []string
+	var reasoning string
+	needManager := (autoTriage && len(activeTriage) > 0) || (len(readyTasks) > availableSlots && availableSlots > 0)
+	if needManager && claudePath != "" {
+		pickedIDs, reasoning = e.runManagerPass(ctx, claudePath, projects, activeTriage, readyTasks, runningTasks, blockedTasks, availableSlots)
+		// Re-fetch ready tasks in case manager promoted triage cards.
+		if refreshed, err := e.store.ListTasks("", store.StatusReady); err == nil {
+			readyTasks = make([]store.Task, 0, len(refreshed))
+			for _, t := range refreshed {
+				if _, ok := activeProjects[t.ProjectSlug]; ok {
+					readyTasks = append(readyTasks, t)
+				}
+			}
+		}
+	}
+
+	if availableSlots <= 0 || len(readyTasks) == 0 {
+		if reasoning != "" {
+			e.setLastMessage(reasoning)
+		}
+		e.emit("board:updated")
+		return
+	}
+
+	// Determine dispatch order: manager picks first, then deterministic ORDER BY priority ASC, created_at ASC.
+	readyByID := make(map[string]store.Task, len(readyTasks))
+	for _, t := range readyTasks {
+		readyByID[t.ID] = t
+	}
+	var ordered []store.Task
+	seen := make(map[string]bool)
+	for _, id := range pickedIDs {
+		if t, ok := readyByID[id]; ok && !seen[id] {
+			ordered = append(ordered, t)
+			seen[id] = true
+		}
+	}
+	// Deterministic fallback / remainder (already sorted by priority ASC, created_at ASC from store.ListTasks)
+	for _, t := range readyTasks {
+		if !seen[t.ID] {
+			ordered = append(ordered, t)
+		}
+	}
+
+	dispatched := 0
+	for _, cand := range ordered {
+		if dispatched >= availableSlots {
+			break
+		}
+		// Enforce at most 1 concurrent writer per project_slug.
+		if runningByProject[cand.ProjectSlug] {
+			continue
+		}
+		proj, ok := activeProjects[cand.ProjectSlug]
+		if !ok {
+			continue
+		}
+		claimed, err := e.store.ClaimTask(cand.ID)
+		if err != nil {
+			log.Printf("engine: claim %s: %v", cand.ID, err)
+			continue
+		}
+		if claimed == nil {
+			continue
+		}
+
+		runningByProject[cand.ProjectSlug] = true
+		dispatched++
+		note := reasoning
+		if note == "" {
+			note = fmt.Sprintf("Deterministic dispatch (priority %d, oldest ready in %s)", claimed.Priority, claimed.ProjectSlug)
+		}
+		_ = e.store.LogEvent(&claimed.ID, "triage_decision", map[string]any{
+			"decision": "dispatch",
+			"reason":   note,
+			"project":  claimed.ProjectSlug,
+		})
+		e.setLastMessage(fmt.Sprintf("Dispatched %s (%s)", claimed.ID, claimed.ProjectSlug))
+		e.emit("board:updated")
+		e.emit("engine:status")
+
+		e.mu.Lock()
+		e.running[claimed.ID] = true
+		e.mu.Unlock()
+
+		e.wg.Add(1)
+		go e.runWorker(ctx, claudePath, proj, *claimed)
+	}
+}
+
+func (e *Engine) setLastMessage(msg string) {
+	e.mu.Lock()
+	e.lastMsg = msg
+	e.mu.Unlock()
+}
+
+func (e *Engine) writeMCPConfig() (string, func(), error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", nil, err
+	}
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		return "", nil, err
+	}
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"ckb": map[string]any{
+				"command": exe,
+				"args":    []string{"mcp", "--db", e.dbPath},
+			},
+		},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp("", "ckb-mcp-*.json")
+	if err != nil {
+		return "", nil, err
+	}
+	path := f.Name()
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", nil, err
+	}
+	_ = f.Close()
+	return path, func() { _ = os.Remove(path) }, nil
+}
+
+type managerOutput struct {
+	Dispatch  []string `json:"dispatch"`
+	Reasoning string   `json:"reasoning"`
+}
+
+func (e *Engine) runManagerPass(
+	ctx context.Context,
+	claudePath string,
+	projects []store.Project,
+	triage, ready, running, blocked []store.Task,
+	availableSlots int,
+) ([]string, string) {
+	cfgPath, cleanup, err := e.writeMCPConfig()
+	if err != nil {
+		return nil, ""
+	}
+	defer cleanup()
+
+	stateSummary := map[string]any{
+		"available_slots": availableSlots,
+		"projects":        projects,
+		"triage":          triage,
+		"ready":           ready,
+		"running":         running,
+		"blocked":         blocked,
+	}
+	stateJSON, _ := json.MarshalIndent(stateSummary, "", "  ")
+
+	prompt := fmt.Sprintf(`You are the ckb Kanban manager agent. Review the current multi-repo board state below.
+Available worker slots: %d (enforce max 1 concurrent running task per project_slug).
+
+Your responsibilities:
+1. If there are triage tasks, inspect them. Break oversized items into concrete parent/child tasks using mcp__ckb__kanban_create (immediately actionable -> status="ready", dependent -> status="todo"), or move small clear triage tasks to "ready" using mcp__ckb__kanban_update.
+2. Choose up to %d ready task IDs to dispatch next (weighing priority, age, child tasks unblocked, and per-project concurrency).
+3. Respond with a concise JSON object on the last line: {"dispatch":["t_..."],"reasoning":"brief explanation"}.
+
+Board state:
+%s`, availableSlots, availableSlots, string(stateJSON))
+
+	mctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
+	aiCfg, _ := e.store.GetAIConfig()
+	mgrProvID := aiCfg.ManagerProvider
+	if mgrProvID == "" {
+		mgrProvID = aiCfg.WorkerProvider
+	}
+	mgrBin := claudePath
+	if info, rErr := provider.Resolve(mgrProvID); rErr == nil {
+		mgrBin = info.Path
+		mgrProvID = info.ID
+	}
+	mgrArgs := provider.BuildArgs(mgrProvID, provider.RunSpec{
+		Prompt:       prompt,
+		Model:        aiCfg.WorkerModel,
+		AllowedTools: "mcp__ckb__*",
+		MCPConfig:    cfgPath,
+		MaxTurns:     8,
+	})
+	cmd := exec.CommandContext(mctx, mgrBin, mgrArgs...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := fmt.Sprintf("Manager pass timed out or failed (%v); using deterministic priority order", err)
+		_ = e.store.LogEvent(nil, "triage_decision", map[string]any{
+			"decision": "fallback",
+			"reason":   msg,
+		})
+		return nil, msg
+	}
+
+	text := provider.ExtractResultText(mgrProvID, stdout.String())
+
+	// Find last JSON object in text
+	start := strings.LastIndex(text, "{")
+	end := strings.LastIndex(text, "}")
+	if start >= 0 && end > start {
+		var mo managerOutput
+		if err := json.Unmarshal([]byte(text[start:end+1]), &mo); err == nil {
+			if mo.Reasoning != "" {
+				_ = e.store.LogEvent(nil, "triage_decision", map[string]any{
+					"decision": "manager_pick",
+					"dispatch": mo.Dispatch,
+					"reason":   mo.Reasoning,
+				})
+			}
+			return mo.Dispatch, mo.Reasoning
+		}
+	}
+	return nil, "Manager pass completed; using deterministic order for remaining slots"
+}
+
+func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj store.Project, task store.Task) {
+	ctx, cancelWorker := context.WithCancel(parentCtx)
+	e.mu.Lock()
+	e.workerCancels[task.ID] = cancelWorker
+	e.mu.Unlock()
+
+	defer e.wg.Done()
+	defer cancelWorker()
+	defer func() {
+		e.mu.Lock()
+		delete(e.running, task.ID)
+		delete(e.workerCancels, task.ID)
+		e.mu.Unlock()
+		e.emit("board:updated")
+		e.emit("engine:status")
+		e.TriggerTick()
+	}()
+
+	logPath := filepath.Join(e.logsDir, fmt.Sprintf("%s-attempt-%d.log", task.ID, task.Attempts))
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		log.Printf("engine: create log %s: %v", logPath, err)
+	} else {
+		defer logFile.Close()
+	}
+	var logMu sync.Mutex
+	lastEmit := time.Time{}
+	emitLog := func() {
+		if time.Since(lastEmit) >= 750*time.Millisecond {
+			lastEmit = time.Now()
+			e.emit("worker:log")
+		}
+	}
+	writeLog := func(format string, args ...any) {
+		line := fmt.Sprintf("[%s] "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
+		logMu.Lock()
+		if logFile != nil {
+			_, _ = logFile.WriteString(line)
+		}
+		emitLog()
+		logMu.Unlock()
+	}
+
+	writeLog("Starting worker for task %s (project=%s, attempt=%d/%d)", task.ID, proj.Slug, task.Attempts, task.MaxAttempts)
+
+	if claudePath == "" {
+		errMsg := "claude CLI not found in PATH or common install locations"
+		writeLog("ERROR: %s", errMsg)
+		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
+		if finalStatus == store.StatusBlocked {
+			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+		}
+		return
+	}
+
+	wtPath := paths.WorktreePath(proj.Slug, task.ID)
+	branch, err := gitutil.EnsureWorktree(proj.RepoPath, proj.BaseBranch, wtPath, task.ID)
+	if err != nil {
+		errMsg := fmt.Sprintf("worktree setup failed: %v", err)
+		writeLog("ERROR: %s", errMsg)
+		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
+		if finalStatus == store.StatusBlocked {
+			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+		}
+		return
+	}
+	writeLog("Worktree ready at %s (branch %s)", wtPath, branch)
+
+	_, _, _ = e.store.UpdateTask(task.ID, store.UpdateTaskInput{
+		WorktreePath: &wtPath,
+		Branch:       &branch,
+	})
+	e.emit("board:updated")
+
+	cfgPath, cleanup, err := e.writeMCPConfig()
+	if err != nil {
+		errMsg := fmt.Sprintf("mcp config creation failed: %v", err)
+		writeLog("ERROR: %s", errMsg)
+		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
+		if finalStatus == store.StatusBlocked {
+			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+		}
+		return
+	}
+	defer cleanup()
+
+	prompt := fmt.Sprintf(
+		"Claimed task %s in project %s. Call kanban_show('%s') first to read requirements, parent handoff summary, and any user replies in task_messages. Complete the work in this worktree. If a tool or command fails because you don't have permission (denied/not allowed), do NOT give up or keep retrying — call kanban_block('%s', reason='Permission needed: <exact tool/command and why>', requested_tools='<comma-separated tool patterns like Bash(gh pr *)>') and exit. If you are waiting on another person, external team, or PR review (not the user's own decision), call kanban_update('%s', status='waiting', summary='<who/what we are waiting on>') and exit. If you need the user's own input or decision to proceed, call kanban_block('%s', reason='<specific question or blocker>') and exit. When finished, call kanban_update('%s', status='review', summary='<concise handoff>') and exit.",
+		task.ID, proj.Slug, task.ID, task.ID, task.ID, task.ID, task.ID,
+	)
+
+	aiCfg, _ := e.store.GetAIConfig()
+	workerProvID := aiCfg.WorkerProvider
+	if workerProvID == "" {
+		workerProvID = provider.IDClaude
+	}
+	workerModel := aiCfg.WorkerModel
+
+	allowedTools := mergeAllowedTools(proj.AllowedTools, task.ExtraAllowedTools)
+
+	runBin := ""
+	provLabel := workerProvID
+	if claudePath != "" && workerProvID == provider.IDClaude {
+		runBin = claudePath
+		provLabel = "Claude Code"
+	} else if info, rErr := provider.Resolve(workerProvID); rErr == nil {
+		runBin = info.Path
+		workerProvID = info.ID
+		provLabel = info.Name
+	} else if claudePath != "" {
+		runBin = claudePath
+		workerProvID = provider.IDClaude
+		provLabel = "Claude Code"
+	}
+
+	e.mu.Lock()
+	tm := e.term
+	e.mu.Unlock()
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	streamOut := &liveWriter{
+		mu:       &logMu,
+		file:     logFile,
+		buf:      &stdoutBuf,
+		maxBytes: 2 * 1024 * 1024,
+		onWrite:  emitLog,
+	}
+	streamErr := &liveWriter{
+		mu:       &logMu,
+		file:     logFile,
+		buf:      &stderrBuf,
+		maxBytes: 256 * 1024,
+		onWrite:  emitLog,
+	}
+
+	var runErr error
+	if tm != nil && runBin != "" {
+		args := provider.BuildInteractiveArgs(workerProvID, provider.RunSpec{
+			Prompt:       prompt,
+			Model:        workerModel,
+			AllowedTools: allowedTools,
+			MCPConfig:    cfgPath,
+			MaxTurns:     35,
+		})
+		writeLog("Starting interactive %s in terminal (allowedTools=%s)", provLabel, allowedTools)
+		_, startErr := tm.StartCommand(term.CommandSpec{
+			TaskID:  task.ID,
+			Role:    term.RoleAgent,
+			Cwd:     wtPath,
+			Label:   provLabel,
+			IsAgent: true,
+			Bin:     runBin,
+			Args:    args,
+			Cols:    120,
+			Rows:    36,
+			LogW:    streamOut,
+			Replace: true,
+		})
+		if startErr != nil {
+			runErr = startErr
+		} else {
+			waitDone := make(chan int, 1)
+			go func() {
+				code, _ := tm.WaitSession(task.ID, term.RoleAgent)
+				waitDone <- code
+			}()
+			select {
+			case code := <-waitDone:
+				if code != 0 {
+					runErr = fmt.Errorf("exit status %d", code)
+				}
+			case <-ctx.Done():
+				_ = tm.Stop(task.ID, term.RoleAgent)
+				<-waitDone
+				runErr = ctx.Err()
+			}
+		}
+	} else {
+		args := provider.BuildArgs(workerProvID, provider.RunSpec{
+			Prompt:       prompt,
+			Model:        workerModel,
+			AllowedTools: allowedTools,
+			MCPConfig:    cfgPath,
+			MaxTurns:     35,
+		})
+
+		cmd := exec.CommandContext(ctx, runBin, args...)
+		cmd.Dir = wtPath
+		cmd.WaitDelay = 2 * time.Second
+		cmd.Stdout = streamOut
+		cmd.Stderr = streamErr
+
+		writeLog("Starting %s (headless) with allowedTools=%s", provLabel, allowedTools)
+		runErr = cmd.Run()
+	}
+	e.emit("worker:log")
+
+	wasCancelled := ctx.Err() == context.Canceled && parentCtx.Err() == nil
+	if wasCancelled {
+		writeLog("Worker cancelled by user")
+	} else if runErr != nil {
+		writeLog("Process exited with error: %v", runErr)
+	} else {
+		writeLog("Process exited cleanly (code 0)")
+	}
+
+	lastErr := ""
+	if wasCancelled {
+		lastErr = "worker stopped by user"
+	} else if runErr != nil {
+		lastErr = lastNonEmptyLine(stderrBuf.String())
+		if lastErr == "" {
+			lastErr = runErr.Error()
+		}
+	} else {
+		lastErr = "worker exited without moving task out of running"
+	}
+
+	// If the worker exited without moving the task out of running (and wasn't cancelled),
+	// check for permission denials and ask the user for permission instead of retrying/giving up.
+	if !wasCancelled {
+		if cur, gErr := e.store.GetTask(task.ID); gErr == nil && cur != nil && cur.Status == store.StatusRunning {
+			denials := provider.ExtractPermissionDenials(workerProvID, stdoutBuf.String(), stderrBuf.String())
+			if len(denials) > 0 {
+				reason, patterns := formatPermissionRequest(denials)
+				writeLog("Permission denial detected; blocking task to ask user: %s (requested_tools=%s)", reason, patterns)
+				if _, bErr := e.store.BlockForPermissions(task.ID, reason, patterns, "worker"); bErr != nil {
+					writeLog("ERROR blocking task for permission: %v", bErr)
+				} else {
+					notify.Send("ckb: Permission Requested", fmt.Sprintf("[%s] %s — %s", proj.Slug, task.Title, reason))
+					return
+				}
+			}
+		}
+	}
+
+	// Post-exit guard
+	finalStatus, updated, err := e.store.HandleWorkerExit(task.ID, lastErr)
+	if err != nil {
+		writeLog("ERROR in post-exit guard: %v", err)
+		return
+	}
+	writeLog("Final task status: %s", finalStatus)
+
+	if updated != nil {
+		switch updated.Status {
+		case store.StatusBlocked:
+			reason := ""
+			if updated.BlockedReason != nil {
+				reason = *updated.BlockedReason
+			}
+			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s — %s", proj.Slug, task.Title, reason))
+		case store.StatusReview:
+			notify.Send("ckb: Ready for Review", fmt.Sprintf("[%s] %s is ready for review", proj.Slug, task.Title))
+		}
+	}
+}
+
+type liveWriter struct {
+	mu       *sync.Mutex
+	file     *os.File
+	buf      *bytes.Buffer
+	maxBytes int
+	onWrite  func()
+}
+
+func (w *liveWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.buf != nil {
+		if w.maxBytes <= 0 {
+			_, _ = w.buf.Write(p)
+		} else if rem := w.maxBytes - w.buf.Len(); rem > 0 {
+			if len(p) > rem {
+				_, _ = w.buf.Write(p[:rem])
+			} else {
+				_, _ = w.buf.Write(p)
+			}
+		}
+	}
+	if w.file != nil {
+		_, _ = w.file.Write(p)
+	}
+	if w.onWrite != nil {
+		w.onWrite()
+	}
+	return len(p), nil
+}
+
+func formatPermissionRequest(denials []provider.PermissionDenial) (string, string) {
+	var lines []string
+	var patterns []string
+	seenPat := make(map[string]bool)
+	for _, d := range denials {
+		switch {
+		case d.ToolName != "" && d.Detail != "":
+			lines = append(lines, fmt.Sprintf("- `%s`: `%s`", d.ToolName, d.Detail))
+		case d.ToolName != "":
+			lines = append(lines, fmt.Sprintf("- `%s`", d.ToolName))
+		case d.Detail != "":
+			lines = append(lines, fmt.Sprintf("- %s", d.Detail))
+		}
+		p := strings.TrimSpace(d.Pattern)
+		if p != "" && !seenPat[p] {
+			seenPat[p] = true
+			patterns = append(patterns, p)
+		}
+	}
+	reason := "Permission needed to continue:\n" + strings.Join(lines, "\n") + "\n\nApprove the requested tool permission(s) below (or reply with guidance) to resume."
+	return reason, strings.Join(patterns, ",")
+}
+
+func mergeAllowedTools(projectTools string, extra *string) string {
+	base := strings.TrimSpace(projectTools)
+	if base == "" {
+		base = store.DefaultAllowedTools
+	}
+	if extra == nil || strings.TrimSpace(*extra) == "" {
+		return base
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, part := range append(strings.Split(base, ","), strings.Split(*extra, ",")...) {
+		p := strings.TrimSpace(part)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		t := strings.TrimSpace(lines[i])
+		if t != "" {
+			return t
+		}
+	}
+	return ""
+}

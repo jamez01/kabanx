@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ckb — AI Work Manager</title>
+  <link rel="stylesheet" href="vendor/xterm.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo-dot"></span>
+        <span class="brand-name">ckb</span>
+        <span id="engine-badge" class="status-pill running">Engine Active</span>
+        <span id="worker-stats" class="meta-text">0 / 3 workers</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-pause" class="btn btn-secondary" title="Pause or resume autonomous manager">Pause</button>
+        <button id="btn-tick" class="btn btn-secondary" title="Trigger manager tick now">Tick</button>
+        <button id="btn-overview" class="btn btn-secondary" title="Summarize all cards and what needs attention">Overview</button>
+        <button id="btn-discover" class="btn btn-secondary" title="Discover and prioritize tasks from repos, notes, and GitHub">Discover</button>
+        <button id="btn-new-task" class="btn btn-primary">+ New Task</button>
+        <button id="btn-add-repo" class="btn btn-secondary">+ Add Repo</button>
+        <button id="btn-activity" class="btn btn-secondary">Activity</button>
+        <button id="btn-settings" class="btn btn-icon" title="Settings & Diagnostics">&#9881;</button>
+      </div>
+    </header>
+
+    <nav class="filter-bar">
+      <div class="repo-filter-group">
+        <select id="repo-select" class="repo-select" title="Filter by repository">
+          <option value="">All Repos</option>
+        </select>
+        <button id="btn-edit-selected-repo" class="btn btn-secondary btn-sm hidden" title="Edit selected repository">&#9881;</button>
+        <div id="project-pills" class="pills-group"></div>
+      </div>
+      <div class="filter-controls">
+        <div id="prio-pills" class="prio-pills">
+          <button class="prio-pill active" data-prio="0">All</button>
+          <button class="prio-pill" data-prio="1">P1</button>
+          <button class="prio-pill" data-prio="2">P2</button>
+          <button class="prio-pill" data-prio="3">P3</button>
+          <button class="prio-pill" data-prio="4">P4</button>
+        </div>
+        <input id="board-search" type="search" class="search-input" placeholder="Search cards..." />
+        <button id="btn-filter-needs-me" class="btn btn-secondary btn-sm" title="Show only Blocked and Review cards">Needs Me</button>
+        <button id="btn-filter-hide-done" class="btn btn-secondary btn-sm" title="Hide Done column">Hide Done</button>
+      </div>
+    </nav>
+
+    <main class="workspace">
+      <section class="board" id="board"></section>
+
+      <aside class="drawer hidden" id="activity-drawer">
+        <div class="drawer-header">
+          <h3>Activity & Manager Decisions</h3>
+          <button class="btn-close" id="btn-close-activity">&times;</button>
+        </div>
+        <div class="drawer-body" id="activity-list"></div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toast-container"></div>
+
+  <!-- Task Detail Modal -->
+  <div id="task-modal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span id="td-id" class="mono badge-id"></span>
+          <span id="td-project" class="project-badge"></span>
+          <span id="td-status-badge" class="status-badge"></span>
+        </div>
+        <button class="btn-close" data-close="task-modal">&times;</button>
+      </div>
+      <div class="modal-tabs">
+        <button class="tab active" data-tab="details">Details & Thread</button>
+        <button class="tab" data-tab="diff">Diff & Merge</button>
+        <button class="tab" data-tab="log">Worker Log</button>
+        <button class="tab" data-tab="terminal">Terminal</button>
+        <button class="tab" data-tab="events">Events</button>
+      </div>
+      <div class="modal-body">
+        <!-- Tab: Details -->
+        <div class="tab-panel active" id="tab-details">
+          <div id="td-blocked-banner" class="blocked-banner hidden">
+            <div id="td-blocked-title" class="blocked-banner-title">Blocked — Waiting for Your Input</div>
+            <p id="td-blocked-reason"></p>
+            <div id="td-perm-box" class="perm-box hidden">
+              <label class="perm-label">Requested tool permissions
+                <input id="td-perm-input" type="text" placeholder="e.g. Bash(gh pr *),WebFetch" />
+              </label>
+              <div class="perm-actions">
+                <button id="btn-approve-perm-task" class="btn btn-primary" type="button">Allow for This Task &amp; Resume</button>
+                <button id="btn-approve-perm-project" class="btn btn-secondary" type="button">Allow for Project &amp; Resume</button>
+              </div>
+            </div>
+            <div class="reply-row">
+              <textarea id="td-reply-input" rows="2" placeholder="Write your answer to unblock and resume this task..."></textarea>
+              <button id="btn-send-reply" class="btn btn-primary">Send Reply &amp; Unblock</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label>Title
+              <input id="td-title" type="text" />
+            </label>
+            <div class="row-3">
+              <label>Status
+                <select id="td-status">
+                  <option value="triage">triage</option>
+                  <option value="todo">todo</option>
+                  <option value="ready">ready</option>
+                  <option value="running">running</option>
+                  <option value="blocked">blocked</option>
+                  <option value="waiting">waiting (on others)</option>
+                  <option value="review">review</option>
+                  <option value="done">done</option>
+                  <option value="failed">failed</option>
+                  <option value="ignored">ignored</option>
+                </select>
+              </label>
+              <label>Priority
+                <select id="td-priority">
+                  <option value="1">P1 — Critical</option>
+                  <option value="2">P2 — High</option>
+                  <option value="3">P3 — Normal</option>
+                  <option value="4">P4 — Low</option>
+                </select>
+              </label>
+              <label>Assignee
+                <input id="td-assignee" type="text" />
+              </label>
+            </div>
+            <div class="md-field">
+              <div class="md-field-header">
+                <span>Description</span>
+                <button id="btn-toggle-body-edit" class="btn-link" type="button">Edit</button>
+              </div>
+              <div id="td-body-rendered" class="md-view"></div>
+              <textarea id="td-body" class="hidden" rows="5"></textarea>
+            </div>
+            <div class="md-field">
+              <div class="md-field-header">
+                <span>Summary / Handoff</span>
+                <button id="btn-toggle-summary-edit" class="btn-link" type="button">Edit</button>
+              </div>
+              <div id="td-summary-rendered" class="md-view"></div>
+              <textarea id="td-summary" class="hidden" rows="3" placeholder="Agent or reviewer handoff summary..."></textarea>
+            </div>
+            <div class="meta-bar" id="td-meta-bar"></div>
+            <div id="td-links-bar" class="links-bar hidden"></div>
+            <div id="td-relations" class="relations-box hidden"></div>
+
+            <div class="md-field">
+              <div class="md-field-header">
+                <span>Extra Allowed Tools (this card only)</span>
+                <span class="meta-text" style="font-weight:400;">Merged with repo tools</span>
+              </div>
+              <input id="td-extra-tools" type="text" placeholder="e.g. Bash(gh pr view *),Bash(aws ssm get-parameter *)" />
+              <div class="preset-chips" id="td-tool-presets"></div>
+            </div>
+
+            <div class="actions-row" style="flex-wrap:wrap;">
+              <button id="btn-save-task" class="btn btn-primary">Save Changes</button>
+              <button id="btn-stop-worker" class="btn btn-danger hidden">Stop Worker</button>
+              <button id="btn-approve-done" class="btn btn-secondary hidden">Mark Done</button>
+              <button id="btn-move-waiting" class="btn btn-secondary hidden" title="Move to Waiting on Others">Waiting on Others</button>
+              <button id="btn-ignore-task" class="btn btn-secondary hidden" title="Ignore this card (prevents re-discovery)">Ignore</button>
+              <button id="btn-open-editor" class="btn btn-secondary">Open in Editor</button>
+              <button id="btn-open-terminal" class="btn btn-secondary">Open Terminal</button>
+              <button id="btn-delete-task" class="btn btn-danger">Delete</button>
+            </div>
+          </div>
+
+          <div class="thread-section">
+            <h4>Messages <span class="meta-text" style="font-weight:400;">(Enter to send, Shift+Enter for newline · posting on blocked/review moves to ready)</span></h4>
+            <div id="td-messages" class="messages-list"></div>
+            <div class="add-msg-row">
+              <textarea id="td-msg-input" rows="2" placeholder="Write a note or feedback (Enter to send)..."></textarea>
+              <button id="btn-add-msg" class="btn btn-secondary">Post</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Diff -->
+        <div class="tab-panel" id="tab-diff">
+          <div class="diff-toolbar">
+            <span id="td-branch-info" class="mono meta-text"></span>
+            <div class="actions-row">
+              <button id="btn-diff-mode" class="btn btn-secondary btn-sm">Unified View</button>
+              <button id="btn-refresh-diff" class="btn btn-secondary btn-sm">Refresh Diff</button>
+              <button id="btn-push-pr" class="btn btn-primary btn-sm">Push &amp; Create/Update PR</button>
+              <button id="btn-merge-task" class="btn btn-secondary btn-sm">Merge Locally &amp; Done</button>
+            </div>
+          </div>
+          <div id="td-wt-status" class="wt-status-bar hidden"></div>
+          <div id="td-commit-bar" class="commit-bar hidden">
+            <input id="td-commit-msg" type="text" placeholder="Commit message..." />
+            <button id="btn-commit-changes" class="btn btn-primary btn-sm">Commit Changes</button>
+          </div>
+          <div id="td-diff-view" class="diff-container">Loading diff...</div>
+        </div>
+
+        <!-- Tab: Log -->
+        <div class="tab-panel" id="tab-log">
+          <div class="diff-toolbar">
+            <span class="meta-text">Latest worker attempt log</span>
+            <button id="btn-refresh-log" class="btn btn-secondary">Refresh Log</button>
+          </div>
+          <pre id="td-log-view" class="code-view">No log available yet.</pre>
+        </div>
+
+        <!-- Tab: Terminal -->
+        <div class="tab-panel" id="tab-terminal">
+          <div class="diff-toolbar term-toolbar">
+            <div class="term-meta">
+              <span id="td-term-status" class="status-badge">Idle</span>
+              <span id="td-term-cwd" class="mono meta-text"></span>
+            </div>
+            <div class="actions-row">
+              <button id="btn-term-launch-agent" class="btn btn-primary btn-sm">Agent</button>
+              <button id="btn-term-restart" class="btn btn-secondary btn-sm">Shell</button>
+              <button id="btn-term-stop" class="btn btn-danger btn-sm">Stop</button>
+              <button id="btn-term-external" class="btn btn-secondary btn-sm">Open External</button>
+            </div>
+          </div>
+          <div id="td-term-container" class="term-container"></div>
+        </div>
+
+        <!-- Tab: Events -->
+        <div class="tab-panel" id="tab-events">
+          <div id="td-events-list" class="events-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Task Modal -->
+  <div id="create-task-modal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>New Task</h3>
+        <button class="btn-close" data-close="create-task-modal">&times;</button>
+      </div>
+      <div class="modal-body form-grid">
+        <label>Project
+          <select id="ct-project"></select>
+        </label>
+        <label>Title
+          <input id="ct-title" type="text" placeholder="Implement feature X..." />
+        </label>
+        <label>Description
+          <textarea id="ct-body" rows="4" placeholder="Requirements, acceptance criteria, notes..."></textarea>
+        </label>
+        <div class="row-3">
+          <label>Initial Status
+            <select id="ct-status">
+              <option value="triage">triage</option>
+              <option value="ready" selected>ready</option>
+              <option value="todo">todo</option>
+            </select>
+          </label>
+          <label>Priority
+            <select id="ct-priority">
+              <option value="1">P1 — Critical</option>
+              <option value="2" selected>P2 — High</option>
+              <option value="3">P3 — Normal</option>
+              <option value="4">P4 — Low</option>
+            </select>
+          </label>
+          <label>Parent Task ID
+            <input id="ct-parent" type="text" placeholder="Optional (t_...)" />
+          </label>
+        </div>
+        <div class="actions-row">
+          <button id="btn-create-task-submit" class="btn btn-primary">Create Task</button>
+          <button class="btn btn-secondary" data-close="create-task-modal">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Repo Modal -->
+  <div id="repo-modal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="repo-modal-title">Add Repository</h3>
+        <button class="btn-close" data-close="repo-modal">&times;</button>
+      </div>
+      <div class="modal-body form-grid">
+        <label>Repository Folder
+          <div class="folder-picker-row">
+            <input id="rp-path" type="text" placeholder="/path/to/repo" />
+            <button id="btn-pick-folder" class="btn btn-secondary">Browse...</button>
+          </div>
+        </label>
+        <div class="row-2">
+          <label>Display Name
+            <input id="rp-name" type="text" placeholder="my-service" />
+          </label>
+          <label>Base Branch
+            <input id="rp-branch" type="text" placeholder="main" />
+          </label>
+        </div>
+        <label>Allowed Tools (for Claude Code workers)
+          <textarea id="rp-tools" rows="2">Read,Edit,Write,Grep,Glob,mcp__ckb__*,Bash(git diff *),Bash(git status *)</textarea>
+          <div class="preset-chips" id="rp-tool-presets"></div>
+        </label>
+        <label class="checkbox-label">
+          <input id="rp-active" type="checkbox" checked />
+          Active (manager & workers may dispatch tasks in this repo)
+        </label>
+        <div class="actions-row">
+          <button id="btn-save-repo" class="btn btn-primary">Save Repository</button>
+          <button id="btn-delete-repo" class="btn btn-danger hidden">Remove Repo</button>
+          <button class="btn btn-secondary" data-close="repo-modal">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Board Overview Modal -->
+  <div id="overview-modal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>Board Overview</h3>
+        <div class="actions-row">
+          <button id="btn-gen-ai-brief" class="btn btn-primary btn-sm">Generate AI Brief</button>
+          <button class="btn-close" data-close="overview-modal">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body form-grid">
+        <div id="ov-ai-brief" class="md-view hidden"></div>
+        <div id="ov-stats-grid" class="ov-stats-grid"></div>
+        <div id="ov-sections" class="ov-sections"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Discover Work Modal -->
+  <div id="discover-modal" class="modal-overlay hidden">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>Discover & Prioritize Work</h3>
+        <button class="btn-close" data-close="discover-modal">&times;</button>
+      </div>
+      <div class="modal-body form-grid">
+        <div id="disc-status-bar" class="diag-box hidden"></div>
+
+        <label>Prioritization Prompt
+          <textarea id="disc-prompt" rows="3" placeholder="e.g. Prioritize tasks from teammates A or B as urgent. Appropriately prioritize anything else."></textarea>
+        </label>
+
+        <div class="row-2">
+          <div class="dir-section">
+            <div class="dir-header">
+              <span>Workspace Folders (scan for git repos)</span>
+              <button id="btn-add-ws-dir" class="btn btn-secondary btn-sm">+ Add Folder</button>
+            </div>
+            <div id="disc-ws-list" class="dir-list"></div>
+          </div>
+
+          <div class="dir-section">
+            <div class="dir-header">
+              <span>Docs / Notes Folders (optional, e.g. Obsidian)</span>
+              <button id="btn-add-docs-dir" class="btn btn-secondary btn-sm">+ Add Folder</button>
+            </div>
+            <div id="disc-docs-list" class="dir-list"></div>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <label class="checkbox-label">
+            <input id="disc-github" type="checkbox" checked />
+            Scan GitHub issues &amp; PRs involving me (<code>gh</code> CLI)
+          </label>
+          <label class="checkbox-label">
+            <input id="disc-claude-md" type="checkbox" checked />
+            Include global <code>CLAUDE.md</code> context
+          </label>
+        </div>
+
+        <label class="checkbox-label">
+          <input id="disc-auto-triage" type="checkbox" />
+          Auto-promote <code>triage</code> &rarr; <code>ready</code> (unchecked = cards stay in Triage until you approve them)
+        </label>
+
+        <div class="row-3">
+          <label>Default Status for New Cards
+            <select id="disc-default-status">
+              <option value="triage">triage (review before dispatch)</option>
+              <option value="ready">ready (dispatch automatically)</option>
+            </select>
+          </label>
+          <label>Auto-Sync Schedule
+            <select id="disc-schedule-mode">
+              <option value="off">Off (manual only)</option>
+              <option value="1h">Every 1 hour</option>
+              <option value="4h">Every 4 hours</option>
+              <option value="daily">Daily</option>
+            </select>
+          </label>
+          <label class="checkbox-label" style="margin-top:18px;">
+            <input id="disc-schedule-quick" type="checkbox" checked />
+            Schedule uses Quick GitHub Sync
+          </label>
+        </div>
+
+        <div id="disc-last-run" class="meta-text"></div>
+
+        <div class="actions-row" style="flex-wrap:wrap;">
+          <button id="btn-run-discover" class="btn btn-primary">Run Full Discovery</button>
+          <button id="btn-run-quick-gh" class="btn btn-secondary">Quick GitHub Sync</button>
+          <button id="btn-cancel-discover" class="btn btn-danger hidden">Cancel</button>
+          <button id="btn-save-discover" class="btn btn-secondary">Save Config</button>
+          <button id="btn-view-disc-log" class="btn btn-secondary">View Log</button>
+          <button class="btn btn-secondary" data-close="discover-modal">Close</button>
+        </div>
+
+        <pre id="disc-log-view" class="code-view hidden" style="max-height: 220px;"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings & Diagnostics Modal -->
+  <div id="settings-modal" class="modal-overlay hidden">
+    <div class="modal modal-lg" style="max-width:680px;">
+      <div class="modal-header">
+        <h3>Settings & Diagnostics</h3>
+        <button class="btn-close" data-close="settings-modal">&times;</button>
+      </div>
+      <div class="modal-body form-grid">
+        <div class="row-2">
+          <label>Default Worker AI Provider
+            <select id="set-worker-provider"></select>
+          </label>
+          <label>Model Override (optional)
+            <select id="set-worker-model"></select>
+          </label>
+        </div>
+        <div class="row-2">
+          <label>Manager AI Provider
+            <select id="set-manager-provider"></select>
+          </label>
+          <label>Discovery AI Provider
+            <select id="set-discover-provider"></select>
+          </label>
+        </div>
+        <div class="md-field">
+          <div class="md-field-header"><span>Detected AI CLIs &amp; MCP Registration</span></div>
+          <div id="set-providers-list" class="dir-list"></div>
+        </div>
+        <label>Max Concurrent Workers (across different repos)
+          <input id="set-max-workers" type="number" min="1" max="16" value="3" />
+        </label>
+        <div id="diag-info" class="diag-box"></div>
+        <div class="actions-row">
+          <button id="btn-save-settings" class="btn btn-primary">Save</button>
+          <button id="btn-install-autostart" class="btn btn-secondary">Install Autostart</button>
+          <button class="btn btn-secondary" data-close="settings-modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/xterm.min.js"></script>
+  <script src="vendor/addon-fit.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

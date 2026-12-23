@@ -1,0 +1,223 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"ckb/internal/store"
+)
+
+func TestMergeAllowedTools(t *testing.T) {
+	extra := "Bash(gh pr view *), Read, Bash(aws ssm get-parameter *)"
+	got := mergeAllowedTools("Read,Edit,Bash(git diff *)", &extra)
+	want := "Read,Edit,Bash(git diff *),Bash(gh pr view *),Bash(aws ssm get-parameter *)"
+	if got != want {
+		t.Fatalf("mergeAllowedTools = %q, want %q", got, want)
+	}
+}
+
+func TestOrphanRecoveryAndCancelWorker(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "engine.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer s.Close()
+
+	// Create a real temp git repo for worktree creation
+	repo := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run(repo, "init", "-b", "main")
+	run(repo, "config", "user.email", "test@example.com")
+	run(repo, "config", "user.name", "Test")
+	_ = os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o644)
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "init")
+
+	_, err = s.CreateProject(store.CreateProjectInput{Name: "demo", RepoPath: repo, BaseBranch: "main"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Simulate orphaned running task from a crashed prior session
+	orphan, err := s.CreateTask(store.CreateTaskInput{ProjectSlug: "demo", Title: "Orphaned task", Status: store.StatusReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimTask(orphan.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := s.RecoverOrphanedRunning()
+	if err != nil {
+		t.Fatalf("RecoverOrphanedRunning: %v", err)
+	}
+	if len(recovered) != 1 || recovered[0] != orphan.ID {
+		t.Fatalf("expected orphan %s recovered, got %v", orphan.ID, recovered)
+	}
+	refreshed, _ := s.GetTask(orphan.ID)
+	if refreshed.Status != store.StatusReady {
+		t.Fatalf("expected orphan moved back to ready, got %s", refreshed.Status)
+	}
+
+	// Test streaming log + CancelTaskWorker with a fake claude script
+	fakeClaude := filepath.Join(t.TempDir(), "fake-claude.sh")
+	script := "#!/bin/sh\necho 'streaming line 1'\necho 'stderr note' >&2\nsleep 30\n"
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	logsDir := t.TempDir()
+	eng := New(s, dbPath, 2, nil)
+	eng.logsDir = logsDir
+	eng.claudePath = fakeClaude
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	claimed, err := s.ClaimTask(orphan.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTask: %v %v", claimed, err)
+	}
+	proj, _ := s.GetProject("demo")
+	eng.mu.Lock()
+	eng.running[claimed.ID] = true
+	eng.mu.Unlock()
+	eng.wg.Add(1)
+	go eng.runWorker(ctx, fakeClaude, *proj, *claimed)
+
+	// Wait briefly for streaming output to hit the log file
+	deadline := time.Now().Add(5 * time.Second)
+	logPath := filepath.Join(logsDir, claimed.ID+"-attempt-2.log")
+	sawStream := false
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(logPath); err == nil && strings.Contains(string(data), "streaming line 1") {
+			sawStream = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !sawStream {
+		t.Fatalf("expected live streaming output in %s", logPath)
+	}
+
+	if !eng.CancelTaskWorker(claimed.ID) {
+		t.Fatalf("expected CancelTaskWorker to return true")
+	}
+	eng.wg.Wait()
+
+	after, _ := s.GetTask(claimed.ID)
+	if after.Status != store.StatusReady {
+		t.Fatalf("expected cancelled task requeued to ready, got %s", after.Status)
+	}
+}
+
+func TestWorkerPermissionDenialBlocksInsteadOfGivingUp(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "perm.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer s.Close()
+
+	repo := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run(repo, "init", "-b", "main")
+	run(repo, "config", "user.email", "test@example.com")
+	run(repo, "config", "user.name", "Test")
+	_ = os.WriteFile(filepath.Join(repo, "README.md"), []byte("hi\n"), 0o644)
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "init")
+
+	_, err = s.CreateProject(store.CreateProjectInput{Name: "demo", RepoPath: repo, BaseBranch: "main"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	task, err := s.CreateTask(store.CreateTaskInput{ProjectSlug: "demo", Title: "Needs gh", Status: store.StatusReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimTask(task.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTask: %v %v", claimed, err)
+	}
+
+	fakeClaude := filepath.Join(t.TempDir(), "fake-claude-perm.sh")
+	script := "#!/bin/sh\nprintf '%s\\n' '{\"result\":\"permission denied\",\"permission_denials\":[{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 12\"}}]}'\n"
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(s, dbPath, 1, nil)
+	eng.logsDir = t.TempDir()
+	eng.claudePath = fakeClaude
+
+	proj, _ := s.GetProject("demo")
+	eng.mu.Lock()
+	eng.running[claimed.ID] = true
+	eng.mu.Unlock()
+	eng.wg.Add(1)
+	go eng.runWorker(context.Background(), fakeClaude, *proj, *claimed)
+	eng.wg.Wait()
+
+	after, err := s.GetTask(claimed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != store.StatusBlocked {
+		t.Fatalf("expected task blocked for permission, got %s", after.Status)
+	}
+	if after.RequestedTools == nil || *after.RequestedTools != "Bash(gh pr *)" {
+		t.Fatalf("expected requested_tools 'Bash(gh pr *)', got %v", after.RequestedTools)
+	}
+	if after.Attempts != 1 {
+		t.Fatalf("expected only 1 attempt used (no retry/give-up), got %d", after.Attempts)
+	}
+
+	// Grant for task and verify it resumes with extra_allowed_tools merged.
+	resumed, err := s.GrantPermissions(after.ID, "", "task")
+	if err != nil {
+		t.Fatalf("GrantPermissions(task): %v", err)
+	}
+	if resumed.Status != store.StatusReady {
+		t.Fatalf("expected task moved back to ready, got %s", resumed.Status)
+	}
+	if resumed.RequestedTools != nil {
+		t.Fatalf("expected requested_tools cleared, got %v", *resumed.RequestedTools)
+	}
+	if resumed.ExtraAllowedTools == nil || !strings.Contains(*resumed.ExtraAllowedTools, "Bash(gh pr *)") {
+		t.Fatalf("expected extra_allowed_tools to contain Bash(gh pr *), got %v", resumed.ExtraAllowedTools)
+	}
+
+	// Grant for project and verify projects.allowed_tools updated.
+	if _, err := s.GrantPermissions(after.ID, "WebFetch", "project"); err != nil {
+		t.Fatalf("GrantPermissions(project): %v", err)
+	}
+	projAfter, err := s.GetProject("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(projAfter.AllowedTools, "WebFetch") {
+		t.Fatalf("expected project allowed_tools to contain WebFetch, got %s", projAfter.AllowedTools)
+	}
+}
