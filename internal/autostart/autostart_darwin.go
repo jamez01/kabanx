@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// Install writes a macOS LaunchAgent plist for ckb.
+// Install writes a macOS LaunchAgent plist for kabanx.
 func Install() ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -25,13 +25,13 @@ func Install() ([]string, error) {
 		return nil, fmt.Errorf("user home dir: %w", err)
 	}
 
-	plistPath := filepath.Join(home, "Library", "LaunchAgents", "dev.ckb.app.plist")
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", "dev.kabanx.app.plist")
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>dev.ckb.app</string>
+    <string>dev.kabanx.app</string>
     <key>ProgramArguments</key>
     <array>
         <string>%s</string>

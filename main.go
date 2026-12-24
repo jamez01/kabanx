@@ -15,10 +15,10 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 
-	"ckb/internal/autostart"
-	"ckb/internal/mcp"
-	"ckb/internal/paths"
-	"ckb/internal/store"
+	"kabanx/internal/autostart"
+	"kabanx/internal/mcp"
+	"kabanx/internal/paths"
+	"kabanx/internal/store"
 )
 
 //go:embed all:frontend/dist
@@ -37,8 +37,8 @@ func main() {
 		}
 	}
 
-	fs := flag.NewFlagSet("ckb", flag.ExitOnError)
-	dbFlag := fs.String("db", "", "Path to SQLite database (default: OS config dir/ckb/ckb.db, or CKB_DB env)")
+	fs := flag.NewFlagSet("kabanx", flag.ExitOnError)
+	dbFlag := fs.String("db", "", "Path to SQLite database (default: OS config dir/kabanx/kabanx.db, or KABANX_DB env (falls back to legacy CKB_DB / ckb/ckb.db))")
 	maxWorkers := fs.Int("max-workers", 3, "Maximum concurrent worker agents across different repos")
 	_ = fs.Parse(os.Args[1:])
 
@@ -55,7 +55,7 @@ func main() {
 		log.Fatalf("acquire dispatch lock %s: %v", lockPath, err)
 	}
 	if !locked {
-		log.Fatalf("another ckb instance is already running (lock: %s)", lockPath)
+		log.Fatalf("another kabanx instance is already running (lock: %s)", lockPath)
 	}
 	defer func() {
 		_ = fileLock.Unlock()
@@ -70,7 +70,7 @@ func main() {
 	app := NewApp(st, dbPath, lockPath, *maxWorkers)
 
 	err = wails.Run(&options.App{
-		Title:            "ckb — AI Work Manager",
+		Title:            "kabanx — AI Work Manager",
 		Width:            1440,
 		Height:           900,
 		MinWidth:         960,
@@ -90,8 +90,8 @@ func main() {
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarDefault(),
 			About: &mac.AboutInfo{
-				Title:   "ckb",
-				Message: "Multi-repo AI work manager and Kanban board driving Claude Code",
+				Title:   "kabanx",
+				Message: "Multi-repo AI work manager and Kanban board for AI coding agents",
 			},
 		},
 	})
@@ -101,7 +101,7 @@ func main() {
 }
 
 func runMCP(args []string) {
-	// Never write logs to stdout in `ckb mcp`.
+	// Never write logs to stdout in `kabanx mcp`.
 	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
 	fs.SetOutput(os.Stderr)
 	dbFlag := fs.String("db", "", "Path to SQLite database")
@@ -110,14 +110,14 @@ func runMCP(args []string) {
 	dbPath := paths.DBPath(*dbFlag)
 	st, err := store.Open(dbPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ckb mcp: open db %s: %v\n", dbPath, err)
+		fmt.Fprintf(os.Stderr, "kabanx mcp: open db %s: %v\n", dbPath, err)
 		os.Exit(1)
 	}
 	defer st.Close()
 
 	srv := mcp.NewServer(st, os.Stderr)
 	if err := srv.Serve(os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "ckb mcp: %v\n", err)
+		fmt.Fprintf(os.Stderr, "kabanx mcp: %v\n", err)
 		os.Exit(1)
 	}
 }

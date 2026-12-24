@@ -14,14 +14,14 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
-	"ckb/internal/autostart"
-	"ckb/internal/engine"
-	"ckb/internal/gitutil"
-	"ckb/internal/notify"
-	"ckb/internal/paths"
-	"ckb/internal/provider"
-	"ckb/internal/store"
-	"ckb/internal/term"
+	"kabanx/internal/autostart"
+	"kabanx/internal/engine"
+	"kabanx/internal/gitutil"
+	"kabanx/internal/notify"
+	"kabanx/internal/paths"
+	"kabanx/internal/provider"
+	"kabanx/internal/store"
+	"kabanx/internal/term"
 )
 
 type BoardSnapshot struct {
@@ -232,9 +232,9 @@ func (a *App) UpdateTask(taskID string, in store.UpdateTaskInput) (*store.Task, 
 	if in.Status != nil {
 		switch *in.Status {
 		case store.StatusBlocked:
-			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s", t.ProjectSlug, t.Title))
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s", t.ProjectSlug, t.Title))
 		case store.StatusReview:
-			notify.Send("ckb: Ready for Review", fmt.Sprintf("[%s] %s", t.ProjectSlug, t.Title))
+			notify.Send("kabanx: Ready for Review", fmt.Sprintf("[%s] %s", t.ProjectSlug, t.Title))
 		}
 		if *in.Status == store.StatusReady || *in.Status == store.StatusDone {
 			a.engine.TriggerTick()
@@ -249,7 +249,7 @@ func (a *App) BlockTask(taskID, reason string) (*store.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", t.ProjectSlug, t.Title, reason))
+	notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", t.ProjectSlug, t.Title, reason))
 	a.emitBoard()
 	return t, nil
 }

@@ -27,7 +27,7 @@ func Install() ([]string, error) {
 	execLine := fmt.Sprintf("%q", exe)
 	desktop := fmt.Sprintf(`[Desktop Entry]
 Type=Application
-Name=ckb
+Name=kabanx
 Comment=Multi-repo AI Work Manager & Kanban Board
 Exec=%s
 Terminal=false
@@ -36,8 +36,8 @@ StartupNotify=true
 `, execLine)
 
 	targets := []string{
-		filepath.Join(home, ".local", "share", "applications", "ckb.desktop"),
-		filepath.Join(home, ".config", "autostart", "ckb.desktop"),
+		filepath.Join(home, ".local", "share", "applications", "kabanx.desktop"),
+		filepath.Join(home, ".config", "autostart", "kabanx.desktop"),
 	}
 
 	for _, t := range targets {

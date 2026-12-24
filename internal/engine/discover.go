@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"ckb/internal/gitutil"
-	"ckb/internal/notify"
-	"ckb/internal/provider"
-	"ckb/internal/store"
+	"kabanx/internal/gitutil"
+	"kabanx/internal/notify"
+	"kabanx/internal/provider"
+	"kabanx/internal/store"
 )
 
 type DiscoveryStatus struct {
@@ -411,7 +411,7 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 		prompt += "\n" + formatOwnedGitHubSection(ownedGH)
 	}
 	if mode == "github" {
-		prompt += "\nIMPORTANT: This is a Quick GitHub Sync. Do NOT read local files, Obsidian notes, or workspace repos. ONLY create cards from the Pre-Filtered GitHub Issues & PRs list above using mcp__ckb__kanban_create.\n"
+		prompt += "\nIMPORTANT: This is a Quick GitHub Sync. Do NOT read local files, Obsidian notes, or workspace repos. ONLY create cards from the Pre-Filtered GitHub Issues & PRs list above using mcp__kabanx__kanban_create.\n"
 		if syncState, sErr := e.store.GetGitHubSyncState(); sErr == nil && syncState.LastWatermarkAt > 0 {
 			prompt += fmt.Sprintf("\n## Incremental Watermark\nLast seen GitHub update watermark: `%s`.\n",
 				time.Unix(syncState.LastWatermarkAt, 0).UTC().Format(time.RFC3339))
@@ -419,10 +419,10 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	}
 	writeLog("--- PROMPT ---\n%s\n--- END PROMPT ---", prompt)
 
-	allowedTools := "Read,Grep,Glob,mcp__ckb__*,Bash(git log *),Bash(git status *),Bash(git branch *),Bash(git remote *)"
+	allowedTools := "Read,Grep,Glob,mcp__kabanx__*,Bash(git log *),Bash(git status *),Bash(git branch *),Bash(git remote *)"
 	maxTurns := 40
 	if mode == "github" {
-		allowedTools = "mcp__ckb__*"
+		allowedTools = "mcp__kabanx__*"
 		maxTurns = 12
 	}
 	var addDirs []string
@@ -498,7 +498,7 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 		"decision": "discover",
 		"reason":   summary,
 	})
-	notify.Send("ckb: Discovery Complete", "Finished scanning sources and populating the board.")
+	notify.Send("kabanx: Discovery Complete", "Finished scanning sources and populating the board.")
 	finish("Discovery completed", "")
 }
 
@@ -516,8 +516,8 @@ func buildDiscoveryPrompt(
 		login = strings.TrimSpace(ghUser[0])
 	}
 	var b strings.Builder
-	b.WriteString("You are the ckb work discovery and prioritization agent.\n")
-	b.WriteString("Your job is to discover ONLY actionable, incomplete work that actually belongs to the current user, deduplicate rigorously across ALL sources, and populate/prioritize the Kanban board using the mcp__ckb__* tools.\n\n")
+	b.WriteString("You are the kabanx work discovery and prioritization agent.\n")
+	b.WriteString("Your job is to discover ONLY actionable, incomplete work that actually belongs to the current user, deduplicate rigorously across ALL sources, and populate/prioritize the Kanban board using the mcp__kabanx__* tools.\n\n")
 
 	if strings.TrimSpace(cfg.Prompt) != "" {
 		b.WriteString("## User Instructions & Prioritization Rules\n")
@@ -546,7 +546,7 @@ func buildDiscoveryPrompt(
 
 	b.WriteString("## Cross-Source Deduplication (CRITICAL)\n")
 	b.WriteString("- The SAME task often appears in multiple places (e.g., an Obsidian note + a GitHub issue + a repo TODO + an existing board card).\n")
-	b.WriteString("- Before calling `mcp__ckb__kanban_create`, check BOTH the existing board tasks list below AND every task you have already created earlier in this run (call `mcp__ckb__kanban_list` if unsure).\n")
+	b.WriteString("- Before calling `mcp__kabanx__kanban_create`, check BOTH the existing board tasks list below AND every task you have already created earlier in this run (call `mcp__kabanx__kanban_list` if unsure).\n")
 	b.WriteString("- Combine duplicate references from different sources into a **single card** whose body cites all source links/paths (GitHub URL, note path, repo path).\n")
 	b.WriteString("- Never create two cards with the same or near-identical title/topic across sources.\n\n")
 
@@ -623,10 +623,10 @@ func buildDiscoveryPrompt(
 	}
 
 	b.WriteString("## Output\n")
-	b.WriteString("1. Register any needed repos via `mcp__ckb__kanban_project_create`.\n")
+	b.WriteString("1. Register any needed repos via `mcp__kabanx__kanban_project_create`.\n")
 	b.WriteString("2. Deduplicate everything across GitHub, notes, repos, and existing cards before creating anything.\n")
-	b.WriteString("3. Create non-duplicate, verified-incomplete, user-owned tasks via `mcp__ckb__kanban_create` with clear titles, concise bodies citing ALL source links (GitHub URL / note file path / author), and appropriate priorities.\n")
-	b.WriteString("4. Update priority/status of existing tasks via `mcp__ckb__kanban_update` if the user's instructions call for it.\n")
+	b.WriteString("3. Create non-duplicate, verified-incomplete, user-owned tasks via `mcp__kabanx__kanban_create` with clear titles, concise bodies citing ALL source links (GitHub URL / note file path / author), and appropriate priorities.\n")
+	b.WriteString("4. Update priority/status of existing tasks via `mcp__kabanx__kanban_update` if the user's instructions call for it.\n")
 	b.WriteString("5. Finish with a concise plain-text summary of: repos added, tasks created (with priority), existing tasks reprioritized, duplicates merged, and completed/non-owned items skipped.\n")
 	return b.String()
 }

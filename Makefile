@@ -1,6 +1,6 @@
 .PHONY: test vet build-linux build-macos build-windows clean
 
-BINARY := ckb
+BINARY := kabanx
 
 test:
 	go test -v ./...

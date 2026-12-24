@@ -1,4 +1,4 @@
-module ckb
+module kabanx
 
 go 1.26.0
 

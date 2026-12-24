@@ -10,7 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const DefaultAllowedTools = "Read,Edit,Write,Grep,Glob,mcp__ckb__*,Bash(git diff *),Bash(git status *)"
+const DefaultAllowedTools = "Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git diff *),Bash(git status *)"
 
 type Store struct {
 	db     *sql.DB
@@ -64,7 +64,7 @@ func (s *Store) DBPath() string {
 }
 
 // DataVersion returns SQLite's PRAGMA data_version, which increments whenever
-// another connection (such as an external `ckb mcp` session) commits a write.
+// another connection (such as an external `kabanx mcp` session) commits a write.
 func (s *Store) DataVersion() (int64, error) {
 	var v int64
 	if err := s.db.QueryRow(`PRAGMA data_version;`).Scan(&v); err != nil {
@@ -80,7 +80,7 @@ func (s *Store) migrate() error {
 			name TEXT NOT NULL,
 			repo_path TEXT NOT NULL UNIQUE,
 			base_branch TEXT NOT NULL DEFAULT 'main',
-			allowed_tools TEXT NOT NULL DEFAULT 'Read,Edit,Write,Grep,Glob,mcp__ckb__*,Bash(git diff *),Bash(git status *)',
+			allowed_tools TEXT NOT NULL DEFAULT 'Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git diff *),Bash(git status *)',
 			active INTEGER NOT NULL DEFAULT 1,
 			created_at INTEGER NOT NULL
 		);`,

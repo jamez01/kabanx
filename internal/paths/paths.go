@@ -8,26 +8,48 @@ import (
 	"strings"
 )
 
-// DataDir returns the platform-standard ckb data directory.
+// DataDir returns the platform-standard kabanx data directory.
 func DataDir() string {
-	if base, err := os.UserConfigDir(); err == nil && base != "" {
-		return filepath.Join(base, "ckb")
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".ckb")
-	}
-	return filepath.Join(os.TempDir(), "ckb")
+	return namedDataDir("kabanx")
 }
 
-// DBPath resolves the SQLite database path with flag > env > default priority.
+// legacyDataDir returns the previous ckb data directory for fallback migration.
+func legacyDataDir() string {
+	return namedDataDir("ckb")
+}
+
+func namedDataDir(name string) string {
+	if base, err := os.UserConfigDir(); err == nil && base != "" {
+		return filepath.Join(base, name)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "."+name)
+	}
+	return filepath.Join(os.TempDir(), name)
+}
+
+// DBPath resolves the SQLite database path with flag > KABANX_DB > CKB_DB > default priority.
+// If the default kabanx.db does not exist yet and a legacy ckb/ckb.db exists, it falls back
+// to the legacy database so existing local data is preserved.
 func DBPath(flagVal string) string {
 	if v := strings.TrimSpace(flagVal); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv("KABANX_DB")); v != "" {
 		return v
 	}
 	if v := strings.TrimSpace(os.Getenv("CKB_DB")); v != "" {
 		return v
 	}
-	return filepath.Join(DataDir(), "ckb.db")
+	defaultPath := filepath.Join(DataDir(), "kabanx.db")
+	if _, err := os.Stat(defaultPath); err == nil {
+		return defaultPath
+	}
+	legacyPath := filepath.Join(legacyDataDir(), "ckb.db")
+	if _, err := os.Stat(legacyPath); err == nil {
+		return legacyPath
+	}
+	return defaultPath
 }
 
 // LockPath returns the single-instance dispatch lock file path next to the DB.
@@ -41,14 +63,14 @@ func LockPath(dbPath string) string {
 // LogsDir returns the platform-standard logs directory, falling back to TempDir.
 func LogsDir() string {
 	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		return filepath.Join(base, "ckb", "logs")
+		return filepath.Join(base, "kabanx", "logs")
 	}
-	return filepath.Join(os.TempDir(), "ckb", "logs")
+	return filepath.Join(os.TempDir(), "kabanx", "logs")
 }
 
 // WorktreePath returns the isolated git worktree directory for a task.
 func WorktreePath(projectSlug, taskID string) string {
-	return filepath.Join(os.TempDir(), "ckb-wt", projectSlug, taskID)
+	return filepath.Join(os.TempDir(), "kabanx-wt", projectSlug, taskID)
 }
 
 // FindClaudeCLI resolves the claude CLI binary via PATH first, then common

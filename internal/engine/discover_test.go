@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"ckb/internal/store"
+	"kabanx/internal/store"
 )
 
 func TestScanWorkspaceReposAndPrompt(t *testing.T) {

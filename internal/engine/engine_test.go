@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"ckb/internal/store"
+	"kabanx/internal/store"
 )
 
 func TestMergeAllowedTools(t *testing.T) {

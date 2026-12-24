@@ -13,9 +13,9 @@ import (
 	"strings"
 	"unicode"
 
-	"ckb/internal/gitutil"
-	"ckb/internal/paths"
-	"ckb/internal/store"
+	"kabanx/internal/gitutil"
+	"kabanx/internal/paths"
+	"kabanx/internal/store"
 )
 
 type Server struct {
@@ -29,7 +29,7 @@ func NewServer(s *store.Store, errOut io.Writer) *Server {
 	}
 	return &Server{
 		store:  s,
-		logger: log.New(errOut, "[ckb-mcp] ", log.LstdFlags),
+		logger: log.New(errOut, "[kabanx-mcp] ", log.LstdFlags),
 	}
 }
 
@@ -111,7 +111,7 @@ func (srv *Server) handleRequest(req rpcRequest) rpcResponse {
 					"tools": map[string]any{},
 				},
 				"serverInfo": map[string]any{
-					"name":    "ckb",
+					"name":    "kabanx",
 					"version": "0.1.0",
 				},
 			},
@@ -535,7 +535,7 @@ func toolDefinitions() []toolDef {
 		},
 		{
 			Name:        "kanban_project_create",
-			Description: "Register a new git repository with ckb. Auto-detects base_branch if omitted.",
+			Description: "Register a new git repository with kabanx. Auto-detects base_branch if omitted.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -566,7 +566,7 @@ func toolDefinitions() []toolDef {
 		},
 		{
 			Name:        "kanban_project_delete",
-			Description: "Delete a registered repository and cascade-delete its tasks from ckb (does not touch files on disk).",
+			Description: "Delete a registered repository and cascade-delete its tasks from kabanx (does not touch files on disk).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -575,7 +575,7 @@ func ListModels(providerID string) []ModelOption {
 	}
 }
 
-// RegisterMCP registers the ckb stdio MCP server with the given AI CLI.
+// RegisterMCP registers the kabanx stdio MCP server with the given AI CLI.
 func RegisterMCP(providerID, exePath, dbPath string) (string, error) {
 	info, err := Resolve(providerID)
 	if err != nil {
@@ -589,12 +589,12 @@ func RegisterMCP(providerID, exePath, dbPath string) (string, error) {
 	switch info.ID {
 	case IDClaude:
 		// Remove existing entry first (ignore error) so re-registering updates paths cleanly.
-		_ = exec.Command(info.Path, "mcp", "remove", "--scope", "user", "ckb").Run()
-		args = []string{"mcp", "add", "--transport", "stdio", "--scope", "user", "ckb", "--", exePath, "mcp", "--db", dbPath}
+		_ = exec.Command(info.Path, "mcp", "remove", "--scope", "user", "kabanx").Run()
+		args = []string{"mcp", "add", "--transport", "stdio", "--scope", "user", "kabanx", "--", exePath, "mcp", "--db", dbPath}
 	case IDAgy:
-		args = []string{"mcp", "add", "ckb", "--", exePath, "mcp", "--db", dbPath}
+		args = []string{"mcp", "add", "kabanx", "--", exePath, "mcp", "--db", dbPath}
 	case IDOpenCode:
-		args = []string{"mcp", "add", "--global", "ckb", "--", exePath, "mcp", "--db", dbPath}
+		args = []string{"mcp", "add", "--global", "kabanx", "--", exePath, "mcp", "--db", dbPath}
 	default:
 		return "", fmt.Errorf("unsupported provider for MCP registration: %s", info.ID)
 	}
@@ -612,7 +612,7 @@ func RegisterMCP(providerID, exePath, dbPath string) (string, error) {
 	}
 	out := strings.TrimSpace(stdout.String())
 	if out == "" {
-		out = fmt.Sprintf("Registered ckb MCP server with %s", info.Name)
+		out = fmt.Sprintf("Registered kabanx MCP server with %s", info.Name)
 	}
 	return out, nil
 }

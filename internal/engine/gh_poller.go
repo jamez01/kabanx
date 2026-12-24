@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"ckb/internal/notify"
-	"ckb/internal/store"
+	"kabanx/internal/notify"
+	"kabanx/internal/store"
 )
 
 type ghNotification struct {
@@ -257,7 +257,7 @@ func (e *Engine) syncLinkedPRStatuses(ctx context.Context, ghPath string) int {
 			}); err == nil {
 				merged++
 				e.emit("board:updated")
-				notify.Send("ckb: PR Merged", fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
+				notify.Send("kabanx: PR Merged", fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
 			}
 		case "CLOSED":
 			_ = e.store.LogEvent(&t.ID, "updated", map[string]any{

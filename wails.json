@@ -1,18 +1,18 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "ckb",
-  "outputfilename": "ckb",
+  "name": "kabanx",
+  "outputfilename": "kabanx",
   "frontend:install": "",
   "frontend:build": "",
   "frontend:dev:watcher": "",
   "frontend:dev:serverUrl": "",
   "author": {
-    "name": "ckb",
+    "name": "kabanx",
     "email": ""
   },
   "info": {
-    "productName": "ckb",
+    "productName": "kabanx",
     "productVersion": "0.1.0",
-    "comments": "Cross-platform multi-repo AI work manager and Kanban board driving Claude Code"
+    "comments": "Cross-platform multi-repo AI work manager and Kanban board for AI coding agents"
   }
 }

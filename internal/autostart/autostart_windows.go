@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// Install registers ckb under HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
+// Install registers kabanx under HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
 func Install() ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -22,10 +22,10 @@ func Install() ([]string, error) {
 
 	regKey := `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 	valueData := fmt.Sprintf(`"%s"`, exe)
-	cmd := exec.Command("reg", "add", regKey, "/v", "ckb", "/t", "REG_SZ", "/d", valueData, "/f")
+	cmd := exec.Command("reg", "add", regKey, "/v", "kabanx", "/t", "REG_SZ", "/d", valueData, "/f")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("reg add failed: %w: %s", err, string(out))
 	}
-	return []string{regKey + `\ckb`}, nil
+	return []string{regKey + `\kabanx`}, nil
 }

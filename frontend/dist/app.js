@@ -861,7 +861,7 @@ function renderBoard() {
       const innerBody = colEl.querySelector('.column-body');
       if (innerBody) innerBody.classList.remove('drag-over');
       const taskId = e.dataTransfer.getData('text/plain');
-      const fromStatus = e.dataTransfer.getData('application/x-ckb-status');
+      const fromStatus = e.dataTransfer.getData('application/x-kabanx-status');
       const toStatus = col.id;
       if (!taskId || fromStatus === toStatus) return;
 
@@ -1013,7 +1013,7 @@ function renderBoard() {
         card.classList.add('dragging');
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', t.id);
-        e.dataTransfer.setData('application/x-ckb-status', t.status);
+        e.dataTransfer.setData('application/x-kabanx-status', t.status);
       });
       card.addEventListener('dragend', () => {
         card.classList.remove('dragging');
@@ -1516,7 +1516,7 @@ async function openEmbeddedTerminal(taskId, role = 'agent') {
     termState.term.focus();
   } catch (err) {
     setTermStatus('Error', false, '');
-    termState.term.writeln(`\r\n[ckb] Failed to open ${targetRole}: ${err}`);
+    termState.term.writeln(`\r\n[kabanx] Failed to open ${targetRole}: ${err}`);
     toast(`Terminal error: ${err}`, 'error');
   }
 }
@@ -1530,7 +1530,7 @@ function openRepoModal(existing = null) {
   document.getElementById('btn-pick-folder').disabled = !!existing;
   document.getElementById('rp-name').value = existing ? existing.name : '';
   document.getElementById('rp-branch').value = existing ? existing.base_branch : 'main';
-  document.getElementById('rp-tools').value = existing ? existing.allowed_tools : 'Read,Edit,Write,Grep,Glob,mcp__ckb__*,Bash(git diff *),Bash(git status *)';
+  document.getElementById('rp-tools').value = existing ? existing.allowed_tools : 'Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git diff *),Bash(git status *)';
   renderToolPresets('rp-tool-presets', 'rp-tools');
   document.getElementById('rp-active').checked = existing ? !!existing.active : true;
   document.getElementById('btn-delete-repo').classList.toggle('hidden', !existing);
@@ -2430,7 +2430,7 @@ function subscribeRuntimeEvents() {
       if ((ev.role || 'shell') !== termState.role) return;
       setTermStatus(`Exited (${ev.exit_code ?? 0})`, false, termState.label || '');
       if (termState.term && document.getElementById('tab-terminal')?.classList.contains('active')) {
-        termState.term.writeln(`\r\n[ckb] Session exited (code ${ev.exit_code ?? 0}). Click Agent or Shell to start a new one.`);
+        termState.term.writeln(`\r\n[kabanx] Session exited (code ${ev.exit_code ?? 0}). Click Agent or Shell to start a new one.`);
       }
     });
   }

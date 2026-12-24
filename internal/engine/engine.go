@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"ckb/internal/gitutil"
-	"ckb/internal/notify"
-	"ckb/internal/paths"
-	"ckb/internal/provider"
-	"ckb/internal/store"
-	"ckb/internal/term"
+	"kabanx/internal/gitutil"
+	"kabanx/internal/notify"
+	"kabanx/internal/paths"
+	"kabanx/internal/provider"
+	"kabanx/internal/store"
+	"kabanx/internal/term"
 )
 
 type StatusSnapshot struct {
@@ -446,7 +446,7 @@ func (e *Engine) writeMCPConfig() (string, func(), error) {
 	}
 	cfg := map[string]any{
 		"mcpServers": map[string]any{
-			"ckb": map[string]any{
+			"kabanx": map[string]any{
 				"command": exe,
 				"args":    []string{"mcp", "--db", e.dbPath},
 			},
@@ -456,7 +456,7 @@ func (e *Engine) writeMCPConfig() (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	f, err := os.CreateTemp("", "ckb-mcp-*.json")
+	f, err := os.CreateTemp("", "kabanx-mcp-*.json")
 	if err != nil {
 		return "", nil, err
 	}
@@ -498,11 +498,11 @@ func (e *Engine) runManagerPass(
 	}
 	stateJSON, _ := json.MarshalIndent(stateSummary, "", "  ")
 
-	prompt := fmt.Sprintf(`You are the ckb Kanban manager agent. Review the current multi-repo board state below.
+	prompt := fmt.Sprintf(`You are the kabanx Kanban manager agent. Review the current multi-repo board state below.
 Available worker slots: %d (enforce max 1 concurrent running task per project_slug).
 
 Your responsibilities:
-1. If there are triage tasks, inspect them. Break oversized items into concrete parent/child tasks using mcp__ckb__kanban_create (immediately actionable -> status="ready", dependent -> status="todo"), or move small clear triage tasks to "ready" using mcp__ckb__kanban_update.
+1. If there are triage tasks, inspect them. Break oversized items into concrete parent/child tasks using mcp__kabanx__kanban_create (immediately actionable -> status="ready", dependent -> status="todo"), or move small clear triage tasks to "ready" using mcp__kabanx__kanban_update.
 2. Choose up to %d ready task IDs to dispatch next (weighing priority, age, child tasks unblocked, and per-project concurrency).
 3. Respond with a concise JSON object on the last line: {"dispatch":["t_..."],"reasoning":"brief explanation"}.
 
@@ -525,7 +525,7 @@ Board state:
 	mgrArgs := provider.BuildArgs(mgrProvID, provider.RunSpec{
 		Prompt:       prompt,
 		Model:        aiCfg.WorkerModel,
-		AllowedTools: "mcp__ckb__*",
+		AllowedTools: "mcp__kabanx__*",
 		MCPConfig:    cfgPath,
 		MaxTurns:     8,
 	})
@@ -613,7 +613,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		writeLog("ERROR: %s", errMsg)
 		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
 		if finalStatus == store.StatusBlocked {
-			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
 		}
 		return
 	}
@@ -625,7 +625,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		writeLog("ERROR: %s", errMsg)
 		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
 		if finalStatus == store.StatusBlocked {
-			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
 		}
 		return
 	}
@@ -643,7 +643,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		writeLog("ERROR: %s", errMsg)
 		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
 		if finalStatus == store.StatusBlocked {
-			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
 		}
 		return
 	}
@@ -792,7 +792,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 				if _, bErr := e.store.BlockForPermissions(task.ID, reason, patterns, "worker"); bErr != nil {
 					writeLog("ERROR blocking task for permission: %v", bErr)
 				} else {
-					notify.Send("ckb: Permission Requested", fmt.Sprintf("[%s] %s — %s", proj.Slug, task.Title, reason))
+					notify.Send("kabanx: Permission Requested", fmt.Sprintf("[%s] %s — %s", proj.Slug, task.Title, reason))
 					return
 				}
 			}
@@ -814,9 +814,9 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 			if updated.BlockedReason != nil {
 				reason = *updated.BlockedReason
 			}
-			notify.Send("ckb: Task Blocked", fmt.Sprintf("[%s] %s — %s", proj.Slug, task.Title, reason))
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s — %s", proj.Slug, task.Title, reason))
 		case store.StatusReview:
-			notify.Send("ckb: Ready for Review", fmt.Sprintf("[%s] %s is ready for review", proj.Slug, task.Title))
+			notify.Send("kabanx: Ready for Review", fmt.Sprintf("[%s] %s is ready for review", proj.Slug, task.Title))
 		}
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"ckb/internal/store"
+	"kabanx/internal/store"
 )
 
 func TestMCPServerEndToEnd(t *testing.T) {
