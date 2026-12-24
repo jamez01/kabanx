@@ -584,10 +584,11 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 	}
 
 	aiCfg, _ := a.store.GetAIConfig()
-	prov, err := provider.Resolve(aiCfg.WorkerProvider)
+	resolved, err := engine.ResolveTaskAgent(detail.Task, aiCfg)
 	if err != nil {
 		return term.Snapshot{}, err
 	}
+	prov := resolved.Provider
 
 	prompt := fmt.Sprintf(
 		"Working on task %s in project %s. Call kanban_show('%s') first to read requirements and any task_messages.",
@@ -598,7 +599,8 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 	mcpCfgPath, _ := a.engine.WriteRoleMCPConfigPersistent(store.RoleWorker)
 	args := provider.BuildInteractiveArgs(prov.ID, provider.RunSpec{
 		Prompt:       prompt,
-		Model:        aiCfg.WorkerModel,
+		Model:        resolved.Model,
+		Effort:       resolved.Effort,
 		AllowedTools: allowedTools,
 		MCPConfig:    mcpCfgPath,
 	})
@@ -742,7 +744,7 @@ func (a *App) RegisterProviderMCP(providerID string) (string, error) {
 // AI provider so the Overview modal can present a crisp executive brief.
 func (a *App) GenerateAIBrief() (string, error) {
 	aiCfg, _ := a.store.GetAIConfig()
-	prov, err := provider.Resolve(aiCfg.WorkerProvider)
+	prov, err := provider.ResolveWithPolicy("", aiCfg.WorkerProvider, aiCfg.DisabledProviderMap())
 	if err != nil {
 		return "", err
 	}

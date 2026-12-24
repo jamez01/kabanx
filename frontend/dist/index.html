@@ -136,6 +136,14 @@
                 <input id="td-assignee" type="text" />
               </label>
             </div>
+            <div class="row-2">
+              <label>Agent
+                <select id="td-agent-provider"></select>
+              </label>
+              <label id="td-agent-effort-wrap" class="hidden">Work Level
+                <select id="td-agent-effort"></select>
+              </label>
+            </div>
             <div class="md-field">
               <div class="md-field-header">
                 <span>Description</span>
@@ -452,6 +460,13 @@
         <!-- Tab: General -->
         <div class="tab-panel active" id="stab-general">
           <div class="form-grid">
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Discovered AI Agents</span>
+                <span class="meta-text" style="font-weight:400;">Toggle enabled agents and choose a default</span>
+              </div>
+              <div id="set-agents-list" class="dir-list"></div>
+            </div>
             <div class="row-2">
               <label>Default Worker AI Provider
                 <select id="set-worker-provider"></select>

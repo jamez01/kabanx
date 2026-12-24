@@ -22,22 +22,25 @@ const (
 )
 
 type ProviderInfo struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Binary          string `json:"binary"`
-	Path            string `json:"path"`
-	Found           bool   `json:"found"`
-	SupportsMCPFlag bool   `json:"supports_mcp_flag"`
-	SupportsMCPReg  bool   `json:"supports_mcp_reg"`
-	MCPConfigPath   string `json:"mcp_config_path"`
-	MCPStrategy     string `json:"mcp_strategy"` // "per-run-flag" | "global-file" | "cli-reg"
-	MCPNote         string `json:"mcp_note"`
-	Description     string `json:"description"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Binary          string   `json:"binary"`
+	Path            string   `json:"path"`
+	Found           bool     `json:"found"`
+	SupportsMCPFlag bool     `json:"supports_mcp_flag"`
+	SupportsMCPReg  bool     `json:"supports_mcp_reg"`
+	SupportsEffort  bool     `json:"supports_effort"`
+	EffortLevels    []string `json:"effort_levels,omitempty"`
+	MCPConfigPath   string   `json:"mcp_config_path"`
+	MCPStrategy     string   `json:"mcp_strategy"` // "per-run-flag" | "global-file" | "cli-reg"
+	MCPNote         string   `json:"mcp_note"`
+	Description     string   `json:"description"`
 }
 
 type RunSpec struct {
 	Prompt       string
 	Model        string
+	Effort       string
 	AllowedTools string
 	MCPConfig    string
 	MaxTurns     int
@@ -52,6 +55,8 @@ var definitions = []ProviderInfo{
 		Binary:          "claude",
 		SupportsMCPFlag: true,
 		SupportsMCPReg:  true,
+		SupportsEffort:  true,
+		EffortLevels:    []string{"low", "medium", "high", "xhigh", "max"},
 		Description:     "Anthropic Claude Code CLI (native --mcp-config & --allowedTools)",
 	},
 	{
@@ -60,6 +65,7 @@ var definitions = []ProviderInfo{
 		Binary:          "opencode",
 		SupportsMCPFlag: false,
 		SupportsMCPReg:  true,
+		SupportsEffort:  false,
 		Description:     "OpenCode multi-model CLI (opencode run --standalone --auto)",
 	},
 	{
@@ -68,6 +74,8 @@ var definitions = []ProviderInfo{
 		Binary:          "agy",
 		SupportsMCPFlag: false,
 		SupportsMCPReg:  true,
+		SupportsEffort:  true,
+		EffortLevels:    []string{"none", "low", "medium", "high", "xhigh", "max"},
 		Description:     "Google Antigravity CLI (agy -p --mode auto)",
 	},
 	{
@@ -76,6 +84,8 @@ var definitions = []ProviderInfo{
 		Binary:          "codex",
 		SupportsMCPFlag: false,
 		SupportsMCPReg:  false,
+		SupportsEffort:  true,
+		EffortLevels:    []string{"low", "medium", "high"},
 		Description:     "OpenAI Codex CLI (codex exec --full-auto)",
 	},
 	{
@@ -84,6 +94,7 @@ var definitions = []ProviderInfo{
 		Binary:          "gemini",
 		SupportsMCPFlag: false,
 		SupportsMCPReg:  false,
+		SupportsEffort:  false,
 		Description:     "Google Gemini CLI (gemini -p --yolo)",
 	},
 }
@@ -154,7 +165,21 @@ func DetectAll() []ProviderInfo {
 // Resolve returns the requested provider if installed; otherwise returns an error.
 // If preferredID is empty, it picks claude if available, else the first detected provider.
 func Resolve(preferredID string) (ProviderInfo, error) {
-	all := DetectAll()
+	return ResolveWithPolicy(preferredID, "", nil)
+}
+
+// ResolveWithPolicy resolves an AI provider respecting disabled providers and a default fallback.
+//   - If preferredID is non-empty (an explicit per-card override), it must be installed and enabled.
+//   - Otherwise, it tries defaultID (if installed and enabled), then claude, then the first installed enabled provider.
+func ResolveWithPolicy(preferredID, defaultID string, disabled map[string]bool) (ProviderInfo, error) {
+	return resolveFromList(DetectAll(), preferredID, defaultID, disabled)
+}
+
+func resolveFromList(all []ProviderInfo, preferredID, defaultID string, disabled map[string]bool) (ProviderInfo, error) {
+	isDisabled := func(id string) bool {
+		return disabled != nil && disabled[strings.ToLower(strings.TrimSpace(id))]
+	}
+
 	pref := strings.ToLower(strings.TrimSpace(preferredID))
 	if pref != "" {
 		for _, info := range all {
@@ -162,28 +187,64 @@ func Resolve(preferredID string) (ProviderInfo, error) {
 				if !info.Found {
 					return info, fmt.Errorf("AI provider %q (%s) is not installed or not found in PATH", info.Name, info.Binary)
 				}
+				if isDisabled(info.ID) {
+					return info, fmt.Errorf("AI provider %q is disabled in Settings", info.Name)
+				}
 				return info, nil
 			}
 		}
 		return ProviderInfo{}, fmt.Errorf("unknown AI provider %q", preferredID)
 	}
+
+	def := strings.ToLower(strings.TrimSpace(defaultID))
+	if def != "" {
+		for _, info := range all {
+			if info.ID == def && info.Found && !isDisabled(info.ID) {
+				return info, nil
+			}
+		}
+	}
+
 	for _, info := range all {
-		if info.ID == IDClaude && info.Found {
+		if info.ID == IDClaude && info.Found && !isDisabled(info.ID) {
 			return info, nil
 		}
 	}
 	for _, info := range all {
-		if info.Found {
+		if info.Found && !isDisabled(info.ID) {
 			return info, nil
 		}
 	}
-	return ProviderInfo{}, fmt.Errorf("no supported AI CLI found (install claude, opencode, agy, codex, or gemini)")
+	return ProviderInfo{}, fmt.Errorf("no enabled AI CLI found (check Settings or install claude, opencode, agy, codex, or gemini)")
+}
+
+// NormalizeEffort returns effort lowercased if supported by providerID, otherwise "".
+func NormalizeEffort(providerID, effort string) string {
+	e := strings.ToLower(strings.TrimSpace(effort))
+	if e == "" {
+		return ""
+	}
+	pid := strings.ToLower(strings.TrimSpace(providerID))
+	for _, def := range definitions {
+		if def.ID != pid || !def.SupportsEffort {
+			continue
+		}
+		for _, lvl := range def.EffortLevels {
+			if lvl == e {
+				return e
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 // BuildArgs builds the CLI argument slice for executing a headless prompt on providerID.
 func BuildArgs(providerID string, spec RunSpec) []string {
+	pid := strings.ToLower(strings.TrimSpace(providerID))
 	model := strings.TrimSpace(spec.Model)
-	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	effort := NormalizeEffort(pid, spec.Effort)
+	switch pid {
 	case IDOpenCode:
 		args := []string{"run", "--standalone", "--auto", "--format", "json"}
 		if model != "" {
@@ -197,6 +258,9 @@ func BuildArgs(providerID string, spec RunSpec) []string {
 		if model != "" {
 			args = append(args, "--model", model)
 		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
+		}
 		for _, d := range spec.AddDirs {
 			args = append(args, "--add-dir", d)
 		}
@@ -206,6 +270,9 @@ func BuildArgs(providerID string, spec RunSpec) []string {
 		args := []string{"exec", "--full-auto"}
 		if model != "" {
 			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "-c", "model_reasoning_effort="+effort)
 		}
 		args = append(args, spec.Prompt)
 		return args
@@ -221,6 +288,9 @@ func BuildArgs(providerID string, spec RunSpec) []string {
 		args := []string{"-p", spec.Prompt, "--output-format", "json"}
 		if model != "" {
 			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
 		}
 		if spec.MaxTurns > 0 {
 			args = append(args, "--max-turns", fmt.Sprintf("%d", spec.MaxTurns))
@@ -244,8 +314,10 @@ func BuildArgs(providerID string, spec RunSpec) []string {
 // BuildInteractiveArgs builds the CLI argument slice for launching an interactive
 // TUI session inside a PTY with an initial prompt.
 func BuildInteractiveArgs(providerID string, spec RunSpec) []string {
+	pid := strings.ToLower(strings.TrimSpace(providerID))
 	model := strings.TrimSpace(spec.Model)
-	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	effort := NormalizeEffort(pid, spec.Effort)
+	switch pid {
 	case IDOpenCode:
 		args := []string{"--standalone", "--auto"}
 		if strings.TrimSpace(spec.Prompt) != "" {
@@ -257,6 +329,9 @@ func BuildInteractiveArgs(providerID string, spec RunSpec) []string {
 		args := []string{"--mode", "auto"}
 		if model != "" {
 			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
 		}
 		for _, d := range spec.AddDirs {
 			args = append(args, "--add-dir", d)
@@ -270,6 +345,9 @@ func BuildInteractiveArgs(providerID string, spec RunSpec) []string {
 		var args []string
 		if model != "" {
 			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "-c", "model_reasoning_effort="+effort)
 		}
 		if strings.TrimSpace(spec.Prompt) != "" {
 			args = append(args, "--", spec.Prompt)
@@ -290,6 +368,9 @@ func BuildInteractiveArgs(providerID string, spec RunSpec) []string {
 		var args []string
 		if model != "" {
 			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			args = append(args, "--effort", effort)
 		}
 		if strings.TrimSpace(spec.AllowedTools) != "" {
 			args = append(args, "--allowedTools", spec.AllowedTools)

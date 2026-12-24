@@ -54,6 +54,8 @@ type Task struct {
 	PRURL             *string `json:"pr_url,omitempty"`
 	ExtraAllowedTools *string `json:"extra_allowed_tools,omitempty"`
 	RequestedTools    *string `json:"requested_tools,omitempty"`
+	AgentProvider     *string `json:"agent_provider,omitempty"`
+	AgentEffort       *string `json:"agent_effort,omitempty"`
 	Summary           *string `json:"summary,omitempty"`
 	BlockedReason     *string `json:"blocked_reason,omitempty"`
 	Attempts      int     `json:"attempts"`
@@ -101,14 +103,16 @@ type TaskDetail struct {
 }
 
 type CreateTaskInput struct {
-	ProjectSlug string  `json:"project_slug"`
-	ParentID    *string `json:"parent_id,omitempty"`
-	Title       string  `json:"title"`
-	Body        string  `json:"body"`
-	Assignee    string  `json:"assignee"`
-	Status      string  `json:"status"`
-	Priority    int     `json:"priority"`
-	MaxAttempts int     `json:"max_attempts"`
+	ProjectSlug   string  `json:"project_slug"`
+	ParentID      *string `json:"parent_id,omitempty"`
+	Title         string  `json:"title"`
+	Body          string  `json:"body"`
+	Assignee      string  `json:"assignee"`
+	Status        string  `json:"status"`
+	Priority      int     `json:"priority"`
+	MaxAttempts   int     `json:"max_attempts"`
+	AgentProvider *string `json:"agent_provider,omitempty"`
+	AgentEffort   *string `json:"agent_effort,omitempty"`
 }
 
 type UpdateTaskInput struct {
@@ -123,6 +127,8 @@ type UpdateTaskInput struct {
 	PRURL             *string `json:"pr_url,omitempty"`
 	ExtraAllowedTools *string `json:"extra_allowed_tools,omitempty"`
 	RequestedTools    *string `json:"requested_tools,omitempty"`
+	AgentProvider     *string `json:"agent_provider,omitempty"`
+	AgentEffort       *string `json:"agent_effort,omitempty"`
 	BlockedReason     *string `json:"blocked_reason,omitempty"`
 }
 
@@ -152,10 +158,10 @@ func insertEventTx(tx *sql.Tx, taskID *string, kind string, payload any, ts int6
 
 func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	var parentID, worktreePath, branch, prURL, extraTools, reqTools, summary, blockedReason sql.NullString
+	var parentID, worktreePath, branch, prURL, extraTools, reqTools, agentProv, agentEffort, summary, blockedReason sql.NullString
 	err := row.Scan(
 		&t.ID, &t.ProjectSlug, &parentID, &t.Title, &t.Body, &t.Assignee, &t.Status,
-		&t.Priority, &worktreePath, &branch, &prURL, &extraTools, &reqTools, &summary, &blockedReason,
+		&t.Priority, &worktreePath, &branch, &prURL, &extraTools, &reqTools, &agentProv, &agentEffort, &summary, &blockedReason,
 		&t.Attempts, &t.MaxAttempts, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -179,6 +185,12 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	if reqTools.Valid {
 		t.RequestedTools = &reqTools.String
 	}
+	if agentProv.Valid {
+		t.AgentProvider = &agentProv.String
+	}
+	if agentEffort.Valid {
+		t.AgentEffort = &agentEffort.String
+	}
 	if summary.Valid {
 		t.Summary = &summary.String
 	}
@@ -188,7 +200,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	return &t, nil
 }
 
-const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, summary, blocked_reason, attempts, max_attempts, created_at, updated_at`
+const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, attempts, max_attempts, created_at, updated_at`
 
 func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 	projectSlug := strings.TrimSpace(in.ProjectSlug)
@@ -292,11 +304,23 @@ func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 		return nil, err
 	}
 
+	var agentProv, agentEffort *string
+	if in.AgentProvider != nil {
+		if v := strings.ToLower(strings.TrimSpace(*in.AgentProvider)); v != "" {
+			agentProv = &v
+		}
+	}
+	if in.AgentEffort != nil {
+		if v := strings.ToLower(strings.TrimSpace(*in.AgentEffort)); v != "" {
+			agentEffort = &v
+		}
+	}
+
 	now := nowUnix()
 	_, err = tx.Exec(
-		`INSERT INTO tasks (id, project_slug, parent_id, title, body, assignee, status, priority, attempts, max_attempts, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-		id, projectSlug, parentID, title, in.Body, assignee, status, priority, maxAttempts, now, now,
+		`INSERT INTO tasks (id, project_slug, parent_id, title, body, assignee, status, priority, agent_provider, agent_effort, attempts, max_attempts, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+		id, projectSlug, parentID, title, in.Body, assignee, status, priority, agentProv, agentEffort, maxAttempts, now, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert task: %w", err)
@@ -501,6 +525,22 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 			cur.RequestedTools = &rt
 		}
 	}
+	if in.AgentProvider != nil {
+		ap := strings.ToLower(strings.TrimSpace(*in.AgentProvider))
+		if ap == "" {
+			cur.AgentProvider = nil
+		} else {
+			cur.AgentProvider = &ap
+		}
+	}
+	if in.AgentEffort != nil {
+		ae := strings.ToLower(strings.TrimSpace(*in.AgentEffort))
+		if ae == "" {
+			cur.AgentEffort = nil
+		} else {
+			cur.AgentEffort = &ae
+		}
+	}
 	if in.BlockedReason != nil {
 		r := strings.TrimSpace(*in.BlockedReason)
 		if r == "" {
@@ -533,10 +573,10 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 
 	_, err = tx.Exec(
 		`UPDATE tasks SET title = ?, body = ?, assignee = ?, status = ?, priority = ?,
-		 worktree_path = ?, branch = ?, pr_url = ?, extra_allowed_tools = ?, requested_tools = ?, summary = ?, blocked_reason = ?, updated_at = ?
+		 worktree_path = ?, branch = ?, pr_url = ?, extra_allowed_tools = ?, requested_tools = ?, agent_provider = ?, agent_effort = ?, summary = ?, blocked_reason = ?, updated_at = ?
 		 WHERE id = ?`,
 		cur.Title, cur.Body, cur.Assignee, cur.Status, cur.Priority,
-		cur.WorktreePath, cur.Branch, cur.PRURL, cur.ExtraAllowedTools, cur.RequestedTools, cur.Summary, cur.BlockedReason, cur.UpdatedAt,
+		cur.WorktreePath, cur.Branch, cur.PRURL, cur.ExtraAllowedTools, cur.RequestedTools, cur.AgentProvider, cur.AgentEffort, cur.Summary, cur.BlockedReason, cur.UpdatedAt,
 		taskID,
 	)
 	if err != nil {

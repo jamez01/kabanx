@@ -572,6 +572,41 @@ type managerOutput struct {
 	Reasoning string   `json:"reasoning"`
 }
 
+// ResolvedAgent describes the concrete AI provider, model, and effort selected for a task.
+type ResolvedAgent struct {
+	Provider provider.ProviderInfo
+	Model    string
+	Effort   string
+}
+
+// ResolveTaskAgent resolves the AI provider, model, and effort for a task,
+// applying per-card overrides on top of global AIConfig (including disabled providers).
+// Global worker_model is only applied when running the default provider so a model alias
+// meant for one CLI (e.g. Claude "sonnet") is never passed to a different CLI.
+func ResolveTaskAgent(task store.Task, aiCfg store.AIConfig) (ResolvedAgent, error) {
+	override := ""
+	if task.AgentProvider != nil {
+		override = strings.ToLower(strings.TrimSpace(*task.AgentProvider))
+	}
+	info, err := provider.ResolveWithPolicy(override, aiCfg.WorkerProvider, aiCfg.DisabledProviderMap())
+	if err != nil {
+		return ResolvedAgent{}, err
+	}
+	model := ""
+	if override == "" || info.ID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
+		model = strings.TrimSpace(aiCfg.WorkerModel)
+	}
+	effort := ""
+	if task.AgentEffort != nil {
+		effort = provider.NormalizeEffort(info.ID, *task.AgentEffort)
+	}
+	return ResolvedAgent{
+		Provider: info,
+		Model:    model,
+		Effort:   effort,
+	}, nil
+}
+
 func (e *Engine) runManagerPass(
 	ctx context.Context,
 	claudePath string,
@@ -612,17 +647,20 @@ Board state:
 
 	aiCfg, _ := e.store.GetAIConfig()
 	mgrProvID := aiCfg.ManagerProvider
-	if mgrProvID == "" {
-		mgrProvID = aiCfg.WorkerProvider
-	}
 	mgrBin := claudePath
-	if info, rErr := provider.Resolve(mgrProvID); rErr == nil {
+	if info, rErr := provider.ResolveWithPolicy(mgrProvID, aiCfg.WorkerProvider, aiCfg.DisabledProviderMap()); rErr == nil {
 		mgrBin = info.Path
 		mgrProvID = info.ID
+	} else {
+		mgrProvID = aiCfg.WorkerProvider
+	}
+	mgrModel := ""
+	if mgrProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
+		mgrModel = aiCfg.WorkerModel
 	}
 	mgrArgs := provider.BuildArgs(mgrProvID, provider.RunSpec{
 		Prompt:       prompt,
-		Model:        aiCfg.WorkerModel,
+		Model:        mgrModel,
 		AllowedTools: e.EffectiveAllowedTools(store.RoleManager, "", nil),
 		MCPConfig:    cfgPath,
 		MaxTurns:     8,
@@ -754,27 +792,32 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	prompt := e.AppendRolePrompt(basePrompt, store.RoleWorker)
 
 	aiCfg, _ := e.store.GetAIConfig()
-	workerProvID := aiCfg.WorkerProvider
-	if workerProvID == "" {
-		workerProvID = provider.IDClaude
+	resolved, resolveErr := ResolveTaskAgent(task, aiCfg)
+	if resolveErr != nil {
+		errMsg := fmt.Sprintf("agent resolution failed: %v", resolveErr)
+		writeLog("ERROR: %s", errMsg)
+		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
+		if finalStatus == store.StatusBlocked {
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
+		}
+		return
 	}
-	workerModel := aiCfg.WorkerModel
+	workerProvID := resolved.Provider.ID
+	workerModel := resolved.Model
+	workerEffort := resolved.Effort
+	runBin := resolved.Provider.Path
+	provLabel := resolved.Provider.Name
+	hasCardOverride := task.AgentProvider != nil && strings.TrimSpace(*task.AgentProvider) != ""
+	if !hasCardOverride && workerProvID == provider.IDClaude && claudePath != "" {
+		runBin = claudePath
+	}
 
 	allowedTools := e.EffectiveAllowedTools(store.RoleWorker, proj.AllowedTools, task.ExtraAllowedTools)
 
-	runBin := ""
-	provLabel := workerProvID
-	if claudePath != "" && workerProvID == provider.IDClaude {
-		runBin = claudePath
-		provLabel = "Claude Code"
-	} else if info, rErr := provider.Resolve(workerProvID); rErr == nil {
-		runBin = info.Path
-		workerProvID = info.ID
-		provLabel = info.Name
-	} else if claudePath != "" {
-		runBin = claudePath
-		workerProvID = provider.IDClaude
-		provLabel = "Claude Code"
+	if workerEffort != "" {
+		writeLog("Selected agent: %s (effort=%s)", provLabel, workerEffort)
+	} else {
+		writeLog("Selected agent: %s", provLabel)
 	}
 
 	e.mu.Lock()
@@ -802,6 +845,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		args := provider.BuildInteractiveArgs(workerProvID, provider.RunSpec{
 			Prompt:       prompt,
 			Model:        workerModel,
+			Effort:       workerEffort,
 			AllowedTools: allowedTools,
 			MCPConfig:    cfgPath,
 			MaxTurns:     35,
@@ -843,6 +887,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		args := provider.BuildArgs(workerProvID, provider.RunSpec{
 			Prompt:       prompt,
 			Model:        workerModel,
+			Effort:       workerEffort,
 			AllowedTools: allowedTools,
 			MCPConfig:    cfgPath,
 			MaxTurns:     35,

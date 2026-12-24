@@ -984,6 +984,9 @@ function renderBoard() {
       }
       ghURLs = ghURLs.slice(0, 4);
       const unmerged = state.unmergedCommits[t.id] || 0;
+      const agentBadgeHtml = t.agent_provider
+        ? `<span class="card-agent-chip" title="Agent override: ${esc(t.agent_provider)}${t.agent_effort ? ` (${esc(t.agent_effort)})` : ''}">${esc(t.agent_provider)}${t.agent_effort ? `·${esc(t.agent_effort)}` : ''}</span>`
+        : '';
       const chipParts = ghURLs.map(u => {
         const info = classifyGitHubURL(u);
         return `<button type="button" class="card-link-chip ${info.kind}" data-open-url="${esc(u)}" title="${esc(info.title)}">&#8599; ${esc(info.label)}</button>`;
@@ -1004,6 +1007,7 @@ function renderBoard() {
         ${cardLinksHtml}
         <div class="card-footer">
           <span class="mono">${esc(t.id)}</span>
+          ${agentBadgeHtml}
           ${kidsHtml}
           ${parentHtml}
           <span>${t.attempts > 0 ? `${t.attempts}/${t.max_attempts}` : ''}</span>
@@ -1170,6 +1174,73 @@ async function syncOpenTaskModal() {
 }
 
 // --- Task Detail Modal ---
+async function loadCardAgentSelectors(task) {
+  const provSel = document.getElementById('td-agent-provider');
+  const effortWrap = document.getElementById('td-agent-effort-wrap');
+  const effortSel = document.getElementById('td-agent-effort');
+  if (!provSel || !effortWrap || !effortSel) return;
+
+  try {
+    const [providers, aiCfg] = await Promise.all([
+      api().ListAIProviders(),
+      api().GetAIConfig(),
+    ]);
+    settingsState.providers = providers || [];
+    const defaultID = (aiCfg && aiCfg.worker_provider) || 'claude';
+    const disabledSet = new Set(((aiCfg && aiCfg.disabled_providers) || []).map(x => String(x).toLowerCase()));
+    const currentProv = (task.agent_provider || '').toLowerCase();
+    const currentEffort = (task.agent_effort || '').toLowerCase();
+
+    const byID = new Map(settingsState.providers.map(p => [p.id, p]));
+    const defInfo = byID.get(defaultID);
+    const defLabel = defInfo ? defInfo.name : defaultID;
+
+    const opts = [`<option value="">Default (${esc(defLabel)})</option>`];
+    for (const p of settingsState.providers) {
+      const enabled = !disabledSet.has(p.id);
+      if (p.found && enabled) {
+        opts.push(`<option value="${esc(p.id)}">${esc(p.name)}</option>`);
+      } else if (p.id === currentProv) {
+        const reason = !p.found ? 'not installed' : 'disabled';
+        opts.push(`<option value="${esc(p.id)}">${esc(p.name)} (${reason})</option>`);
+      }
+    }
+    provSel.innerHTML = opts.join('');
+    provSel.value = currentProv;
+
+    const syncEffort = (provValue, effortValue) => {
+      const effID = provValue || defaultID;
+      const info = byID.get(effID);
+      if (info && info.supports_effort && Array.isArray(info.effort_levels) && info.effort_levels.length > 0) {
+        const eOpts = ['<option value="">Default</option>'];
+        for (const lvl of info.effort_levels) {
+          eOpts.push(`<option value="${esc(lvl)}">${esc(lvl.charAt(0).toUpperCase() + lvl.slice(1))}</option>`);
+        }
+        effortSel.innerHTML = eOpts.join('');
+        effortSel.value = info.effort_levels.includes(effortValue) ? effortValue : '';
+        effortWrap.classList.remove('hidden');
+      } else {
+        effortSel.innerHTML = '<option value="">Default</option>';
+        effortSel.value = '';
+        effortWrap.classList.add('hidden');
+      }
+      const agentBtn = document.getElementById('btn-term-launch-agent');
+      if (agentBtn) {
+        const label = info ? info.name : effID;
+        const effStr = effortSel.value ? ` · ${effortSel.value}` : '';
+        agentBtn.title = `Launch ${label}${effStr} in terminal`;
+      }
+    };
+
+    syncEffort(currentProv, currentEffort);
+    provSel.dataset.defaultId = defaultID;
+    provSel._syncEffort = syncEffort;
+  } catch {
+    provSel.innerHTML = '<option value="">Default</option>';
+    effortWrap.classList.add('hidden');
+  }
+}
+
 async function openTaskModal(taskId) {
   state.currentTaskId = taskId;
   try {
@@ -1182,6 +1253,7 @@ async function openTaskModal(taskId) {
     document.getElementById('td-title').value = t.title;
     document.getElementById('td-priority').value = String(t.priority);
     document.getElementById('td-assignee').value = t.assignee;
+    await loadCardAgentSelectors(t);
     document.getElementById('td-body').value = t.body || '';
     document.getElementById('td-summary').value = t.summary || '';
     document.getElementById('td-extra-tools').value = t.extra_allowed_tools || '';
@@ -1663,11 +1735,100 @@ async function refreshModelDropdown(providerID, selectedModel = '') {
 
 let settingsState = {
   activeTab: 'general',
+  providers: [],
+  defaultProvider: 'claude',
+  disabledProviders: new Set(),
   mcpServers: [],
   editingMCPIdx: -1,
   defaultPerms: { worker: '', manager: '', discovery: '' },
   defaultPrompts: { worker: '', manager: '', discovery: '' },
 };
+
+function renderSettingsAgentsList() {
+  const listEl = document.getElementById('set-agents-list');
+  if (!listEl) return;
+  const providers = settingsState.providers || [];
+  listEl.innerHTML = '';
+
+  const optsHtml = (includeSame) =>
+    (includeSame ? '<option value="">Same as Default Worker</option>' : '') +
+    providers.map(p => {
+      const enabled = p.found && !settingsState.disabledProviders.has(p.id);
+      const suffix = !p.found ? ' (not installed)' : (!enabled ? ' (disabled)' : '');
+      return `<option value="${esc(p.id)}" ${enabled ? '' : 'disabled'}>${esc(p.name)}${suffix}</option>`;
+    }).join('');
+
+  const workerSel = document.getElementById('set-worker-provider');
+  const mgrSel = document.getElementById('set-manager-provider');
+  const discSel = document.getElementById('set-discover-provider');
+  const prevMgr = mgrSel.value;
+  const prevDisc = discSel.value;
+
+  workerSel.innerHTML = optsHtml(false);
+  workerSel.value = settingsState.defaultProvider;
+  mgrSel.innerHTML = optsHtml(true);
+  mgrSel.value = prevMgr && !settingsState.disabledProviders.has(prevMgr) ? prevMgr : '';
+  discSel.innerHTML = optsHtml(true);
+  discSel.value = prevDisc && !settingsState.disabledProviders.has(prevDisc) ? prevDisc : '';
+
+  for (const p of providers) {
+    const isDefault = p.id === settingsState.defaultProvider;
+    const isEnabled = p.found && !settingsState.disabledProviders.has(p.id);
+    const row = document.createElement('div');
+    row.className = `dir-item agent-row${p.found && !isEnabled ? ' is-disabled' : ''}`;
+    const statusText = p.found
+      ? `<span style="color:var(--green);font-weight:600;">Found</span> <span class="meta-text">${esc(p.path)}</span>`
+      : `<span class="meta-text">Not installed (${esc(p.binary)})</span>`;
+    const effortNote = p.supports_effort && Array.isArray(p.effort_levels)
+      ? `<div class="mcp-row-sub">Work levels: ${esc(p.effort_levels.join(', '))}</div>`
+      : '';
+    const defaultCtrl = isDefault
+      ? `<span class="agent-default-badge">Default</span>`
+      : (isEnabled
+        ? `<button type="button" class="btn btn-secondary btn-sm" data-set-default="${esc(p.id)}">Set Default</button>`
+        : '');
+
+    row.innerHTML = `
+      <div class="agent-row-info">
+        <div><strong>${esc(p.name)}</strong> · ${statusText}</div>
+        ${effortNote}
+      </div>
+      <div class="agent-row-controls">
+        ${defaultCtrl}
+        <label class="agent-switch" title="${isDefault ? 'Default agent must stay enabled' : (p.found ? 'Enable or disable this agent' : 'Agent CLI is not installed')}">
+          <input type="checkbox" data-toggle-agent="${esc(p.id)}" ${isEnabled ? 'checked' : ''} ${(!p.found || isDefault) ? 'disabled' : ''} />
+          <span>${isEnabled ? 'Enabled' : (p.found ? 'Disabled' : 'Off')}</span>
+        </label>
+      </div>
+    `;
+
+    const defBtn = row.querySelector('[data-set-default]');
+    if (defBtn) {
+      defBtn.onclick = () => {
+        settingsState.defaultProvider = p.id;
+        settingsState.disabledProviders.delete(p.id);
+        renderSettingsAgentsList();
+        refreshModelDropdown(p.id, '');
+      };
+    }
+    const toggleCb = row.querySelector('[data-toggle-agent]');
+    if (toggleCb) {
+      toggleCb.onchange = () => {
+        if (toggleCb.checked) {
+          settingsState.disabledProviders.delete(p.id);
+        } else {
+          if (p.id === settingsState.defaultProvider) {
+            toggleCb.checked = true;
+            return;
+          }
+          settingsState.disabledProviders.add(p.id);
+        }
+        renderSettingsAgentsList();
+      };
+    }
+    listEl.appendChild(row);
+  }
+}
 
 function switchSettingsTab(tabName) {
   settingsState.activeTab = tabName;
@@ -1875,18 +2036,18 @@ async function openSettingsModal() {
 
     // General
     document.getElementById('set-max-workers').value = diag.max_workers || 3;
-    const optsHtml = (includeSame) =>
-      (includeSame ? '<option value="">Same as Worker</option>' : '') +
-      (providers || []).map(p => `<option value="${esc(p.id)}" ${p.found ? '' : 'disabled'}>${esc(p.name)}${p.found ? '' : ' (not installed)'}</option>`).join('');
-
-    const workerSel = document.getElementById('set-worker-provider');
-    workerSel.innerHTML = optsHtml(false);
-    workerSel.value = aiCfg.worker_provider || 'claude';
-    document.getElementById('set-manager-provider').innerHTML = optsHtml(true);
+    settingsState.providers = providers || [];
+    settingsState.defaultProvider = aiCfg.worker_provider || 'claude';
+    settingsState.disabledProviders = new Set((aiCfg.disabled_providers || []).map(x => String(x).toLowerCase()));
+    // Pre-populate manager/discovery values before renderSettingsAgentsList preserves them
+    document.getElementById('set-manager-provider').innerHTML = '<option value="">Same as Default Worker</option>' +
+      settingsState.providers.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
     document.getElementById('set-manager-provider').value = aiCfg.manager_provider || '';
-    document.getElementById('set-discover-provider').innerHTML = optsHtml(true);
+    document.getElementById('set-discover-provider').innerHTML = '<option value="">Same as Default Worker</option>' +
+      settingsState.providers.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
     document.getElementById('set-discover-provider').value = aiCfg.discover_provider || '';
-    await refreshModelDropdown(workerSel.value, aiCfg.worker_model || '');
+    renderSettingsAgentsList();
+    await refreshModelDropdown(settingsState.defaultProvider, aiCfg.worker_model || '');
 
     // Tool Permissions
     document.getElementById('set-perm-worker').value = perms.worker || '';
@@ -2355,16 +2516,57 @@ function bindEvents() {
     }
   });
 
+  document.getElementById('td-agent-provider').addEventListener('change', async (e) => {
+    if (!state.currentTaskId) return;
+    const newProv = e.target.value;
+    const effortSel = document.getElementById('td-agent-effort');
+    if (typeof e.target._syncEffort === 'function') {
+      e.target._syncEffort(newProv, effortSel.value);
+    }
+    const newEffort = document.getElementById('td-agent-effort-wrap').classList.contains('hidden')
+      ? ''
+      : effortSel.value;
+    try {
+      await api().UpdateTask(state.currentTaskId, {
+        agent_provider: newProv,
+        agent_effort: newEffort,
+      });
+      toast(newProv ? `Agent saved → ${newProv}` : 'Agent reset to default', 'ok');
+      refresh();
+    } catch (err) {
+      toast(`Agent update failed: ${err}`, 'error');
+    }
+  });
+
+  document.getElementById('td-agent-effort').addEventListener('change', async (e) => {
+    if (!state.currentTaskId) return;
+    const newEffort = e.target.value;
+    const provSel = document.getElementById('td-agent-provider');
+    if (typeof provSel._syncEffort === 'function') {
+      provSel._syncEffort(provSel.value, newEffort);
+    }
+    try {
+      await api().UpdateTask(state.currentTaskId, { agent_effort: newEffort });
+      toast(newEffort ? `Work level saved → ${newEffort}` : 'Work level reset to default', 'ok');
+      refresh();
+    } catch (err) {
+      toast(`Work level update failed: ${err}`, 'error');
+    }
+  });
+
   // Save Task
   document.getElementById('btn-save-task').onclick = async () => {
     if (!state.currentTaskId) return;
     try {
+      const effortHidden = document.getElementById('td-agent-effort-wrap').classList.contains('hidden');
       await api().UpdateTask(state.currentTaskId, {
         title: document.getElementById('td-title').value,
         body: document.getElementById('td-body').value,
         status: document.getElementById('td-status').value,
         priority: parseInt(document.getElementById('td-priority').value, 10),
         assignee: document.getElementById('td-assignee').value,
+        agent_provider: document.getElementById('td-agent-provider').value,
+        agent_effort: effortHidden ? '' : document.getElementById('td-agent-effort').value,
         summary: document.getElementById('td-summary').value,
         extra_allowed_tools: document.getElementById('td-extra-tools').value,
       });
@@ -2598,9 +2800,12 @@ function bindEvents() {
     }
   };
 
-  // Dynamically refresh model dropdown when AI provider changes
+  // Dynamically refresh model dropdown & default badge when AI provider changes
   document.getElementById('set-worker-provider').addEventListener('change', (e) => {
-    refreshModelDropdown(e.target.value, '');
+    settingsState.defaultProvider = e.target.value || 'claude';
+    settingsState.disabledProviders.delete(settingsState.defaultProvider);
+    renderSettingsAgentsList();
+    refreshModelDropdown(settingsState.defaultProvider, '');
   });
 
   // Settings
@@ -2626,11 +2831,14 @@ function bindEvents() {
     const n = parseInt(document.getElementById('set-max-workers').value, 10) || 3;
     try {
       await api().SetMaxWorkers(n);
+      const defaultProv = document.getElementById('set-worker-provider').value || settingsState.defaultProvider || 'claude';
+      settingsState.disabledProviders.delete(defaultProv);
       await api().SaveAIConfig({
-        worker_provider: document.getElementById('set-worker-provider').value || 'claude',
+        worker_provider: defaultProv,
         worker_model: document.getElementById('set-worker-model').value.trim(),
         manager_provider: document.getElementById('set-manager-provider').value,
         discover_provider: document.getElementById('set-discover-provider').value,
+        disabled_providers: Array.from(settingsState.disabledProviders),
       });
       await api().SaveRoleToolPermissions({
         worker: document.getElementById('set-perm-worker').value.trim(),

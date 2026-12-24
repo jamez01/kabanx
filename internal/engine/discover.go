@@ -240,11 +240,7 @@ func (e *Engine) startDiscoveryWithMode(parentCtx context.Context, cfg store.Dis
 	}
 
 	aiCfg, _ := e.store.GetAIConfig()
-	discProvID := aiCfg.DiscoverProvider
-	if discProvID == "" {
-		discProvID = aiCfg.WorkerProvider
-	}
-	provInfo, pErr := provider.Resolve(discProvID)
+	provInfo, pErr := provider.ResolveWithPolicy(aiCfg.DiscoverProvider, aiCfg.WorkerProvider, aiCfg.DisabledProviderMap())
 	if pErr != nil {
 		e.discMu.Unlock()
 		return pErr
@@ -447,12 +443,18 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 
 	aiCfg, _ := e.store.GetAIConfig()
 	discProvID := aiCfg.DiscoverProvider
-	if discProvID == "" {
+	if info, rErr := provider.ResolveWithPolicy(aiCfg.DiscoverProvider, aiCfg.WorkerProvider, aiCfg.DisabledProviderMap()); rErr == nil {
+		discProvID = info.ID
+	} else if discProvID == "" {
 		discProvID = aiCfg.WorkerProvider
+	}
+	discModel := ""
+	if discProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
+		discModel = aiCfg.WorkerModel
 	}
 	args := provider.BuildArgs(discProvID, provider.RunSpec{
 		Prompt:       prompt,
-		Model:        aiCfg.WorkerModel,
+		Model:        discModel,
 		AllowedTools: allowedTools,
 		MCPConfig:    cfgPath,
 		MaxTurns:     maxTurns,

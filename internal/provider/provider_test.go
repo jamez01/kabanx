@@ -86,3 +86,69 @@ func TestExtractPermissionDenials(t *testing.T) {
 		t.Fatalf("expected no denials, got %+v", none)
 	}
 }
+
+func TestEffortArgsAndNormalize(t *testing.T) {
+	if got := NormalizeEffort(IDClaude, "High"); got != "high" {
+		t.Fatalf("expected high, got %q", got)
+	}
+	if got := NormalizeEffort(IDOpenCode, "high"); got != "" {
+		t.Fatalf("expected empty for opencode, got %q", got)
+	}
+	if got := NormalizeEffort(IDAgy, "bogus"); got != "" {
+		t.Fatalf("expected empty for bogus effort, got %q", got)
+	}
+
+	cArgs := BuildArgs(IDClaude, RunSpec{Prompt: "hi", Effort: "xhigh"})
+	if !slices.Contains(cArgs, "--effort") || !slices.Contains(cArgs, "xhigh") {
+		t.Fatalf("expected claude --effort xhigh, got %v", cArgs)
+	}
+	ciArgs := BuildInteractiveArgs(IDAgy, RunSpec{Prompt: "hi", Effort: "medium"})
+	if !slices.Contains(ciArgs, "--effort") || !slices.Contains(ciArgs, "medium") {
+		t.Fatalf("expected agy interactive --effort medium, got %v", ciArgs)
+	}
+	cxArgs := BuildArgs(IDCodex, RunSpec{Prompt: "hi", Effort: "low"})
+	if !slices.Contains(cxArgs, "model_reasoning_effort=low") {
+		t.Fatalf("expected codex reasoning effort config, got %v", cxArgs)
+	}
+	ocArgs := BuildArgs(IDOpenCode, RunSpec{Prompt: "hi", Effort: "high"})
+	if slices.Contains(ocArgs, "--effort") {
+		t.Fatalf("did not expect --effort for opencode, got %v", ocArgs)
+	}
+}
+
+func TestResolveFromListPolicy(t *testing.T) {
+	all := []ProviderInfo{
+		{ID: IDClaude, Name: "Claude Code", Binary: "claude", Found: true},
+		{ID: IDOpenCode, Name: "OpenCode", Binary: "opencode", Found: true},
+		{ID: IDAgy, Name: "Antigravity", Binary: "agy", Found: true},
+		{ID: IDCodex, Name: "Codex CLI", Binary: "codex", Found: false},
+	}
+
+	// Uses configured default when no card override is set.
+	got, err := resolveFromList(all, "", IDAgy, nil)
+	if err != nil || got.ID != IDAgy {
+		t.Fatalf("expected agy default, got %+v err=%v", got, err)
+	}
+
+	// Skips disabled default and picks next enabled installed provider.
+	got, err = resolveFromList(all, "", IDClaude, map[string]bool{IDClaude: true})
+	if err != nil || got.ID != IDOpenCode {
+		t.Fatalf("expected opencode fallback when claude disabled, got %+v err=%v", got, err)
+	}
+
+	// Explicit card override to a disabled provider fails loudly.
+	if _, err := resolveFromList(all, IDClaude, IDAgy, map[string]bool{IDClaude: true}); err == nil {
+		t.Fatalf("expected error for explicit disabled provider")
+	}
+
+	// Explicit card override to an uninstalled provider fails loudly.
+	if _, err := resolveFromList(all, IDCodex, IDAgy, nil); err == nil {
+		t.Fatalf("expected error for explicit uninstalled provider")
+	}
+
+	// Explicit card override succeeds when installed and enabled.
+	got, err = resolveFromList(all, IDOpenCode, IDAgy, nil)
+	if err != nil || got.ID != IDOpenCode {
+		t.Fatalf("expected opencode override, got %+v err=%v", got, err)
+	}
+}

@@ -148,16 +148,65 @@ func (s *Store) SaveGitHubSyncState(st GitHubSyncState) error {
 const keyAIConfig = "ai_config"
 
 type AIConfig struct {
-	WorkerProvider   string `json:"worker_provider"`   // claude, opencode, agy, codex, gemini
-	WorkerModel      string `json:"worker_model"`      // optional model override
-	ManagerProvider  string `json:"manager_provider"`  // empty = same as worker_provider
-	DiscoverProvider string `json:"discover_provider"` // empty = same as worker_provider
+	WorkerProvider    string   `json:"worker_provider"`    // default agent (claude, opencode, agy, codex, gemini)
+	WorkerModel       string   `json:"worker_model"`       // optional model override for default agent
+	ManagerProvider   string   `json:"manager_provider"`   // empty = same as worker_provider
+	DiscoverProvider  string   `json:"discover_provider"`  // empty = same as worker_provider
+	DisabledProviders []string `json:"disabled_providers"` // provider IDs disabled by user
 }
 
 func DefaultAIConfig() AIConfig {
 	return AIConfig{
-		WorkerProvider: "claude",
+		WorkerProvider:    "claude",
+		DisabledProviders: []string{},
 	}
+}
+
+func normalizeAIConfig(cfg AIConfig) AIConfig {
+	cfg.WorkerProvider = strings.ToLower(strings.TrimSpace(cfg.WorkerProvider))
+	if cfg.WorkerProvider == "" {
+		cfg.WorkerProvider = "claude"
+	}
+	cfg.ManagerProvider = strings.ToLower(strings.TrimSpace(cfg.ManagerProvider))
+	cfg.DiscoverProvider = strings.ToLower(strings.TrimSpace(cfg.DiscoverProvider))
+	seen := make(map[string]bool)
+	out := make([]string, 0, len(cfg.DisabledProviders))
+	for _, raw := range cfg.DisabledProviders {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" || seen[id] || id == cfg.WorkerProvider {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	cfg.DisabledProviders = out
+	return cfg
+}
+
+// DisabledProviderMap returns a lookup map of disabled provider IDs.
+func (c AIConfig) DisabledProviderMap() map[string]bool {
+	if len(c.DisabledProviders) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(c.DisabledProviders))
+	for _, id := range c.DisabledProviders {
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id != "" {
+			m[id] = true
+		}
+	}
+	return m
+}
+
+// IsProviderEnabled reports whether id is not in DisabledProviders.
+func (c AIConfig) IsProviderEnabled(id string) bool {
+	id = strings.ToLower(strings.TrimSpace(id))
+	for _, d := range c.DisabledProviders {
+		if strings.ToLower(strings.TrimSpace(d)) == id {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) GetAIConfig() (AIConfig, error) {
@@ -169,16 +218,11 @@ func (s *Store) GetAIConfig() (AIConfig, error) {
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return DefaultAIConfig(), nil
 	}
-	if cfg.WorkerProvider == "" {
-		cfg.WorkerProvider = "claude"
-	}
-	return cfg, nil
+	return normalizeAIConfig(cfg), nil
 }
 
 func (s *Store) SaveAIConfig(cfg AIConfig) error {
-	if cfg.WorkerProvider == "" {
-		cfg.WorkerProvider = "claude"
-	}
+	cfg = normalizeAIConfig(cfg)
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err

@@ -256,3 +256,74 @@ func TestGlobalSettingsRoundTripAndValidation(t *testing.T) {
 		t.Fatalf("expected preserved custom & cleared prompt, got %+v", gotPC)
 	}
 }
+
+func TestAIConfigDisabledAndTaskAgentFields(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "agents.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	// SaveAIConfig normalizes IDs, deduplicates, and refuses to disable the default provider.
+	if err := s.SaveAIConfig(AIConfig{
+		WorkerProvider:    "AGY",
+		DisabledProviders: []string{"agy", "Claude", "claude", "gemini"},
+	}); err != nil {
+		t.Fatalf("SaveAIConfig: %v", err)
+	}
+	cfg, err := s.GetAIConfig()
+	if err != nil {
+		t.Fatalf("GetAIConfig: %v", err)
+	}
+	if cfg.WorkerProvider != "agy" {
+		t.Fatalf("expected worker_provider=agy, got %q", cfg.WorkerProvider)
+	}
+	if !cfg.IsProviderEnabled("agy") {
+		t.Fatalf("default provider agy should stay enabled")
+	}
+	if cfg.IsProviderEnabled("claude") || cfg.IsProviderEnabled("gemini") {
+		t.Fatalf("expected claude & gemini disabled, got %+v", cfg.DisabledProviders)
+	}
+	if len(cfg.DisabledProviders) != 2 {
+		t.Fatalf("expected 2 deduplicated disabled providers, got %v", cfg.DisabledProviders)
+	}
+
+	// Task agent_provider & agent_effort persist on create, update, and clear cleanly.
+	if _, err := s.CreateProject(CreateProjectInput{Name: "proj", RepoPath: t.TempDir(), BaseBranch: "main"}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	prov := "  AGY "
+	eff := " HIGH "
+	task, err := s.CreateTask(CreateTaskInput{
+		ProjectSlug:   "proj",
+		Title:         "Per-card agent",
+		AgentProvider: &prov,
+		AgentEffort:   &eff,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if task.AgentProvider == nil || *task.AgentProvider != "agy" {
+		t.Fatalf("expected agent_provider=agy, got %v", task.AgentProvider)
+	}
+	if task.AgentEffort == nil || *task.AgentEffort != "high" {
+		t.Fatalf("expected agent_effort=high, got %v", task.AgentEffort)
+	}
+
+	empty := ""
+	newProv := "claude"
+	updated, _, err := s.UpdateTask(task.ID, UpdateTaskInput{
+		AgentProvider: &newProv,
+		AgentEffort:   &empty,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	if updated.AgentProvider == nil || *updated.AgentProvider != "claude" {
+		t.Fatalf("expected updated agent_provider=claude, got %v", updated.AgentProvider)
+	}
+	if updated.AgentEffort != nil {
+		t.Fatalf("expected cleared agent_effort=nil, got %v", *updated.AgentEffort)
+	}
+}
