@@ -35,6 +35,7 @@ const state = {
   tasks: [],
   events: [],
   engine: {},
+  unmergedCommits: {},
   currentTaskId: null,
   currentTaskStatus: null,
   currentTaskTitle: '',
@@ -661,6 +662,7 @@ async function refresh() {
     state.tasks = snap.tasks || [];
     state.events = snap.events || [];
     state.engine = snap.engine || {};
+    state.unmergedCommits = snap.unmerged_commits || {};
     renderTopbar();
     renderPills();
     renderBoard();
@@ -980,11 +982,16 @@ function renderBoard() {
         }
       }
       ghURLs = ghURLs.slice(0, 4);
-      const cardLinksHtml = ghURLs.length > 0
-        ? `<div class="card-links">${ghURLs.map(u => {
-            const info = classifyGitHubURL(u);
-            return `<button type="button" class="card-link-chip ${info.kind}" data-open-url="${esc(u)}" title="${esc(info.title)}">&#8599; ${esc(info.label)}</button>`;
-          }).join('')}</div>`
+      const unmerged = state.unmergedCommits[t.id] || 0;
+      const chipParts = ghURLs.map(u => {
+        const info = classifyGitHubURL(u);
+        return `<button type="button" class="card-link-chip ${info.kind}" data-open-url="${esc(u)}" title="${esc(info.title)}">&#8599; ${esc(info.label)}</button>`;
+      });
+      if (unmerged > 0) {
+        chipParts.push(`<span class="card-link-chip unmerged" title="${unmerged} commit(s) ahead of base branch (not merged)">&#9679; ${unmerged} unmerged</span>`);
+      }
+      const cardLinksHtml = chipParts.length > 0
+        ? `<div class="card-links">${chipParts.join('')}</div>`
         : '';
       card.innerHTML = `
         <div class="card-top">
@@ -1274,7 +1281,7 @@ function switchTab(tabName) {
   }
   if (tabName === 'log' && state.currentTaskId) loadLog(state.currentTaskId);
   if (tabName === 'terminal' && state.currentTaskId) {
-    openEmbeddedTerminal(state.currentTaskId, 'agent');
+    openTerminalTab(state.currentTaskId);
   }
 }
 
@@ -1333,6 +1340,7 @@ const termState = {
   role: 'agent', // 'agent' | 'shell'
   label: '',
   running: false,
+  activeRoles: new Set(),
 };
 
 function decodeBase64Bytes(b64) {
@@ -1343,27 +1351,59 @@ function decodeBase64Bytes(b64) {
   return out;
 }
 
-function updateTermRoleButtons(role) {
+function updateTermRoleButtons(role = termState.role) {
   const agentBtn = document.getElementById('btn-term-launch-agent');
   const shellBtn = document.getElementById('btn-term-restart');
+  const agentGroup = document.getElementById('term-group-agent');
+  const shellGroup = document.getElementById('term-group-shell');
+  const agentClose = document.getElementById('btn-term-close-agent');
+  const shellClose = document.getElementById('btn-term-close-shell');
+  const agentActive = termState.activeRoles.has('agent');
+  const shellActive = termState.activeRoles.has('shell');
   if (agentBtn) {
     agentBtn.classList.toggle('btn-primary', role === 'agent');
     agentBtn.classList.toggle('btn-secondary', role !== 'agent');
+  }
+  if (agentClose) {
+    agentClose.classList.toggle('btn-primary', role === 'agent');
+    agentClose.classList.toggle('btn-secondary', role !== 'agent');
   }
   if (shellBtn) {
     shellBtn.classList.toggle('btn-primary', role === 'shell');
     shellBtn.classList.toggle('btn-secondary', role !== 'shell');
   }
+  if (shellClose) {
+    shellClose.classList.toggle('btn-primary', role === 'shell');
+    shellClose.classList.toggle('btn-secondary', role !== 'shell');
+  }
+  if (agentGroup) agentGroup.classList.toggle('is-active', agentActive);
+  if (shellGroup) shellGroup.classList.toggle('is-active', shellActive);
+  if (agentClose) agentClose.classList.toggle('hidden', !agentActive);
+  if (shellClose) shellClose.classList.toggle('hidden', !shellActive);
+}
+
+async function syncTermActiveRoles(taskId) {
+  if (!api() || !taskId) {
+    termState.activeRoles = new Set();
+    updateTermRoleButtons();
+    return;
+  }
+  try {
+    const roles = await api().GetTaskTerminalRoles(taskId);
+    if (state.currentTaskId !== taskId) return;
+    termState.activeRoles = new Set(roles || []);
+    updateTermRoleButtons();
+  } catch {
+    // Ignore transient errors while refreshing role state
+  }
 }
 
 function setTermStatus(label, running, sessionLabel = '') {
   const badge = document.getElementById('td-term-status');
-  const stopBtn = document.getElementById('btn-term-stop');
   if (badge) {
     badge.textContent = sessionLabel ? `${sessionLabel} · ${label}` : label;
     badge.className = `status-badge ${running ? 'status-running' : 'status-todo'}`;
   }
-  if (stopBtn) stopBtn.disabled = !running;
   termState.running = !!running;
   if (sessionLabel) termState.label = sessionLabel;
 }
@@ -1474,7 +1514,45 @@ function ensureTerminalInstance() {
   return true;
 }
 
+function showTermEmptyState(show) {
+  const emptyEl = document.getElementById('td-term-empty');
+  if (emptyEl) emptyEl.classList.toggle('hidden', !show);
+  if (show) {
+    const cwdEl = document.getElementById('td-term-cwd');
+    if (cwdEl) cwdEl.textContent = '';
+    termState.label = '';
+    setTermStatus('Idle', false, '');
+  }
+}
+
+async function openTerminalTab(taskId) {
+  if (!api() || !taskId) {
+    showTermEmptyState(true);
+    return;
+  }
+  termState.activeTaskId = taskId;
+  try {
+    const roles = await api().GetTaskTerminalRoles(taskId);
+    if (state.currentTaskId !== taskId) return;
+    termState.activeRoles = new Set(roles || []);
+    if (termState.activeRoles.has('agent')) {
+      updateTermRoleButtons('agent');
+      openEmbeddedTerminal(taskId, 'agent');
+    } else if (termState.activeRoles.has('shell')) {
+      updateTermRoleButtons('shell');
+      openEmbeddedTerminal(taskId, 'shell');
+    } else {
+      updateTermRoleButtons(termState.role);
+      showTermEmptyState(true);
+    }
+  } catch {
+    updateTermRoleButtons(termState.role);
+    showTermEmptyState(true);
+  }
+}
+
 async function openEmbeddedTerminal(taskId, role = 'agent') {
+  showTermEmptyState(false);
   if (!api() || !ensureTerminalInstance()) return;
   const targetRole = role === 'shell' ? 'shell' : 'agent';
   termState.activeTaskId = taskId;
@@ -1509,10 +1587,14 @@ async function openEmbeddedTerminal(taskId, role = 'agent') {
     }
     const label = snap.label || (snap.is_agent ? 'Agent' : 'Shell');
     if (snap.running) {
+      termState.activeRoles.add(targetRole);
       setTermStatus('Running', true, label);
     } else {
+      termState.activeRoles.delete(targetRole);
       setTermStatus(`Exited (${snap.exit_code})`, false, label);
     }
+    updateTermRoleButtons(targetRole);
+    syncTermActiveRoles(taskId);
     termState.term.focus();
   } catch (err) {
     setTermStatus('Error', false, '');
@@ -2083,15 +2165,23 @@ function bindEvents() {
     if (!state.currentTaskId) return;
     openEmbeddedTerminal(state.currentTaskId, 'shell');
   };
-  document.getElementById('btn-term-stop').onclick = async () => {
+  const closeTermRole = async (role) => {
     if (!state.currentTaskId) return;
     try {
-      await api().StopTaskTerminal(state.currentTaskId, termState.role);
-      setTermStatus('Stopped', false, termState.label || '');
+      await api().StopTaskTerminal(state.currentTaskId, role);
+      termState.activeRoles.delete(role);
+      updateTermRoleButtons();
+      if (termState.activeRoles.size === 0) {
+        showTermEmptyState(true);
+      } else if (termState.role === role) {
+        setTermStatus('Stopped', false, termState.label || '');
+      }
     } catch (err) {
-      toast(`Stop terminal failed: ${err}`, 'error');
+      toast(`Stop ${role} terminal failed: ${err}`, 'error');
     }
   };
+  document.getElementById('btn-term-close-agent').onclick = () => closeTermRole('agent');
+  document.getElementById('btn-term-close-shell').onclick = () => closeTermRole('shell');
   document.getElementById('btn-term-external').onclick = async () => {
     if (!state.currentTaskId) return;
     try {
@@ -2427,7 +2517,10 @@ function subscribeRuntimeEvents() {
     });
     window.runtime.EventsOn('term:exit', (ev) => {
       if (!ev || ev.task_id !== state.currentTaskId) return;
-      if ((ev.role || 'shell') !== termState.role) return;
+      const evRole = ev.role || 'shell';
+      termState.activeRoles.delete(evRole);
+      updateTermRoleButtons();
+      if (evRole !== termState.role) return;
       setTermStatus(`Exited (${ev.exit_code ?? 0})`, false, termState.label || '');
       if (termState.term && document.getElementById('tab-terminal')?.classList.contains('active')) {
         termState.term.writeln(`\r\n[kabanx] Session exited (code ${ev.exit_code ?? 0}). Click Agent or Shell to start a new one.`);

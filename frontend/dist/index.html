@@ -223,13 +223,20 @@
               <span id="td-term-cwd" class="mono meta-text"></span>
             </div>
             <div class="actions-row">
-              <button id="btn-term-launch-agent" class="btn btn-primary btn-sm">Agent</button>
-              <button id="btn-term-restart" class="btn btn-secondary btn-sm">Shell</button>
-              <button id="btn-term-stop" class="btn btn-danger btn-sm">Stop</button>
+              <div class="term-split-btn" id="term-group-agent">
+                <button id="btn-term-launch-agent" class="btn btn-primary btn-sm">Agent</button>
+                <button id="btn-term-close-agent" class="btn btn-primary btn-sm term-split-close hidden" type="button" title="Close Agent terminal" aria-label="Close Agent terminal">&times;</button>
+              </div>
+              <div class="term-split-btn" id="term-group-shell">
+                <button id="btn-term-restart" class="btn btn-secondary btn-sm">Shell</button>
+                <button id="btn-term-close-shell" class="btn btn-secondary btn-sm term-split-close hidden" type="button" title="Close Shell terminal" aria-label="Close Shell terminal">&times;</button>
+              </div>
               <button id="btn-term-external" class="btn btn-secondary btn-sm">Open External</button>
             </div>
           </div>
-          <div id="td-term-container" class="term-container"></div>
+          <div id="td-term-container" class="term-container">
+            <div id="td-term-empty" class="term-empty hidden">No Agents Or Shells Running</div>
+          </div>
         </div>
 
         <!-- Tab: Events -->

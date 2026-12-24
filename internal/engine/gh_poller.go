@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"kabanx/internal/gitutil"
 	"kabanx/internal/notify"
 	"kabanx/internal/store"
 )
@@ -81,21 +82,68 @@ func parseHTTPHeadersAndBody(raw string) httpResponseMeta {
 	return meta
 }
 
-func parseGitHubPRURL(raw string) (ownerRepo string, ok bool) {
+type linkedGitHubItem struct {
+	Kind string // "pull" or "issues"
+	URL  string
+}
+
+type ghItemStateFetcher func(ctx context.Context, kind, itemURL string) (string, error)
+
+func parseGitHubItemURL(raw string) (kind, ownerRepo, number string, ok bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !strings.EqualFold(u.Host, "github.com") {
-		return "", false
+		return "", "", "", false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) >= 4 && parts[2] == "pull" {
-		return parts[0] + "/" + parts[1], true
+	if len(parts) >= 4 && (parts[2] == "pull" || parts[2] == "issues") {
+		if _, nErr := strconv.Atoi(parts[3]); nErr != nil {
+			return "", "", "", false
+		}
+		return parts[2], parts[0] + "/" + parts[1], parts[3], true
 	}
-	return "", false
+	return "", "", "", false
+}
+
+func parseGitHubPRURL(raw string) (ownerRepo string, ok bool) {
+	kind, repo, _, valid := parseGitHubItemURL(raw)
+	if !valid || kind != "pull" {
+		return "", false
+	}
+	return repo, true
+}
+
+func extractLinkedGitHubItems(t store.Task) []linkedGitHubItem {
+	var items []linkedGitHubItem
+	seenKind := make(map[string]bool)
+
+	addIfValid := func(raw string) {
+		kind, ownerRepo, num, ok := parseGitHubItemURL(raw)
+		if !ok || seenKind[kind] {
+			return
+		}
+		seenKind[kind] = true
+		items = append(items, linkedGitHubItem{
+			Kind: kind,
+			URL:  fmt.Sprintf("https://github.com/%s/%s/%s", ownerRepo, kind, num),
+		})
+	}
+
+	if t.PRURL != nil && *t.PRURL != "" {
+		addIfValid(*t.PRURL)
+	}
+	for _, field := range strings.Fields(t.Title + " " + t.Body) {
+		cleaned := strings.TrimRight(strings.TrimLeft(field, "(<["), ").,;:]>'\"")
+		if strings.HasPrefix(cleaned, "https://github.com/") || strings.HasPrefix(cleaned, "http://github.com/") {
+			addIfValid(cleaned)
+		}
+	}
+	return items
 }
 
 // PollGitHubOnce performs a lightweight, zero-LLM conditional poll against GitHub:
 //  1. Checks /notifications with ETag / If-Modified-Since (304 costs zero rate limit).
-//  2. Checks linked pr_url cards and auto-closes any whose PR merged.
+//  2. Checks linked GitHub issues/PRs and auto-closes cards when closed/merged
+//     (keeping PR cards open when they still have open follow-up child tasks).
 //  3. Triggers Quick GitHub Sync only when high-signal deltas newer than LastWatermarkAt arrive.
 func (e *Engine) PollGitHubOnce(ctx context.Context) (changed bool, summary string, err error) {
 	cfg, cfgErr := e.store.GetDiscoveryConfig()
@@ -110,9 +158,9 @@ func (e *Engine) PollGitHubOnce(ctx context.Context) (changed bool, summary stri
 	syncState, _ := e.store.GetGitHubSyncState()
 	now := time.Now().Unix()
 
-	// Step A: Auto-sync open cards that have a linked GitHub PR URL.
-	mergedCount := e.syncLinkedPRStatuses(ctx, ghPath)
-	if mergedCount > 0 {
+	// Step A: Auto-sync open cards that have linked GitHub issues or PRs.
+	closedCount := e.syncLinkedPRStatuses(ctx, ghPath)
+	if closedCount > 0 {
 		changed = true
 	}
 
@@ -142,8 +190,8 @@ func (e *Engine) PollGitHubOnce(ctx context.Context) (changed bool, summary stri
 	if meta.StatusCode == 304 || strings.Contains(stderr.String(), "304") {
 		syncState.LastStatus = "304 Not Modified (no changes)"
 		_ = e.store.SaveGitHubSyncState(syncState)
-		if mergedCount > 0 {
-			return true, fmt.Sprintf("PR auto-sync closed %d merged card(s); notifications unchanged", mergedCount), nil
+		if closedCount > 0 {
+			return true, fmt.Sprintf("GitHub auto-sync closed %d card(s); notifications unchanged", closedCount), nil
 		}
 		return false, syncState.LastStatus, nil
 	}
@@ -219,51 +267,150 @@ func (e *Engine) PollGitHubOnce(ctx context.Context) (changed bool, summary stri
 }
 
 func (e *Engine) syncLinkedPRStatuses(ctx context.Context, ghPath string) int {
+	fetch := func(ctx context.Context, kind, itemURL string) (string, error) {
+		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var cmd *exec.Cmd
+		if kind == "issues" {
+			cmd = exec.CommandContext(pctx, ghPath, "issue", "view", itemURL, "--json", "state,title")
+		} else {
+			cmd = exec.CommandContext(pctx, ghPath, "pr", "view", itemURL, "--json", "state,mergedAt,title")
+		}
+		out, err := cmd.Output()
+		if err != nil {
+			return "", err
+		}
+		var info struct {
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(out, &info); err != nil {
+			return "", err
+		}
+		return strings.ToUpper(strings.TrimSpace(info.State)), nil
+	}
+	return e.syncLinkedGitHubStatuses(ctx, fetch)
+}
+
+func (e *Engine) hasTaskEventNote(taskID, note string) bool {
+	detail, err := e.store.GetTaskDetail(taskID)
+	if err != nil || detail == nil {
+		return false
+	}
+	for _, ev := range detail.Events {
+		if strings.Contains(ev.PayloadJSON, note) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) syncLinkedGitHubStatuses(ctx context.Context, fetch ghItemStateFetcher) int {
 	tasks, err := e.store.ListTasks("", "")
 	if err != nil {
 		return 0
 	}
-	merged := 0
+
+	openChildren := make(map[string]int)
 	for _, t := range tasks {
-		if t.Status == store.StatusDone || t.PRURL == nil || *t.PRURL == "" {
-			continue
-		}
-		prURL := *t.PRURL
-		if _, ok := parseGitHubPRURL(prURL); !ok {
-			continue
-		}
-		pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		cmd := exec.CommandContext(pctx, ghPath, "pr", "view", prURL, "--json", "state,mergedAt,title")
-		out, err := cmd.Output()
-		cancel()
-		if err != nil {
-			continue
-		}
-		var info struct {
-			State    string `json:"state"`
-			MergedAt string `json:"mergedAt"`
-			Title    string `json:"title"`
-		}
-		if err := json.Unmarshal(out, &info); err != nil {
-			continue
-		}
-		switch strings.ToUpper(info.State) {
-		case "MERGED":
-			done := store.StatusDone
-			sum := fmt.Sprintf("PR merged on GitHub (%s)", prURL)
-			if _, _, err := e.store.UpdateTask(t.ID, store.UpdateTaskInput{
-				Status:  &done,
-				Summary: &sum,
-			}); err == nil {
-				merged++
-				e.emit("board:updated")
-				notify.Send("kabanx: PR Merged", fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
-			}
-		case "CLOSED":
-			_ = e.store.LogEvent(&t.ID, "updated", map[string]any{
-				"note": fmt.Sprintf("Linked PR closed without merge: %s", prURL),
-			})
+		if t.ParentID != nil && *t.ParentID != "" && t.Status != store.StatusDone && t.Status != store.StatusIgnored {
+			openChildren[*t.ParentID]++
 		}
 	}
-	return merged
+
+	closed := 0
+	for _, t := range tasks {
+		if t.Status == store.StatusDone || t.Status == store.StatusIgnored {
+			continue
+		}
+		items := extractLinkedGitHubItems(t)
+		if len(items) == 0 {
+			continue
+		}
+		for _, item := range items {
+			state, err := fetch(ctx, item.Kind, item.URL)
+			if err != nil {
+				continue
+			}
+			state = strings.ToUpper(strings.TrimSpace(state))
+
+			if item.Kind == "issues" && state == "CLOSED" {
+				sum := fmt.Sprintf("Issue closed on GitHub (%s)", item.URL)
+				if ok := e.completeTaskFromGitHub(t, sum); ok {
+					closed++
+					e.emit("board:updated")
+					notify.Send("kabanx: Issue Closed", fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
+				}
+				break
+			}
+
+			if item.Kind == "pull" && (state == "MERGED" || state == "CLOSED") {
+				verb := "closed"
+				title := "kabanx: PR Closed"
+				if state == "MERGED" {
+					verb = "merged"
+					title = "kabanx: PR Merged"
+				}
+				if followUps := openChildren[t.ID]; followUps > 0 {
+					note := fmt.Sprintf("Linked PR %s on GitHub (%s); keeping card open due to %d open follow-up task(s)", verb, item.URL, followUps)
+					if !e.hasTaskEventNote(t.ID, note) {
+						_ = e.store.LogEvent(&t.ID, "updated", map[string]any{
+							"note": note,
+						})
+					}
+					continue
+				}
+				sum := fmt.Sprintf("PR %s on GitHub (%s)", verb, item.URL)
+				if ok := e.completeTaskFromGitHub(t, sum); ok {
+					closed++
+					e.emit("board:updated")
+					notify.Send(title, fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
+				}
+				break
+			}
+		}
+	}
+	return closed
+}
+
+// completeTaskFromGitHub marks a task done only if its worktree (when present) has no
+// uncommitted changes, removing the clean worktree and clearing worktree_path.
+func (e *Engine) completeTaskFromGitHub(t store.Task, summary string) bool {
+	in := store.UpdateTaskInput{
+		Summary: &summary,
+	}
+	done := store.StatusDone
+	in.Status = &done
+
+	if t.WorktreePath != nil && *t.WorktreePath != "" {
+		wtPath := *t.WorktreePath
+		dirty, _, err := gitutil.HasUncommittedChanges(wtPath)
+		if err != nil {
+			return false
+		}
+		if dirty {
+			note := fmt.Sprintf("Keeping card open because worktree %s has uncommitted changes", wtPath)
+			if !e.hasTaskEventNote(t.ID, note) {
+				_ = e.store.LogEvent(&t.ID, "updated", map[string]any{
+					"note": note,
+				})
+			}
+			return false
+		}
+		detail, err := e.store.GetTaskDetail(t.ID)
+		if err != nil {
+			return false
+		}
+		if err := gitutil.RemoveWorktree(detail.Project.RepoPath, wtPath); err != nil {
+			return false
+		}
+		empty := ""
+		in.WorktreePath = &empty
+	}
+
+	_, _, err := e.store.UpdateTask(t.ID, in)
+	if err != nil {
+		return false
+	}
+	e.StopTaskSessions(t.ID)
+	return true
 }

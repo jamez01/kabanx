@@ -121,6 +121,40 @@ func (e *Engine) CancelTaskWorker(taskID string) bool {
 	return true
 }
 
+// StopTaskSessions cancels any active worker for taskID and terminates all of
+// its embedded terminal sessions (agent and shell).
+func (e *Engine) StopTaskSessions(taskID string) {
+	e.CancelTaskWorker(taskID)
+	e.mu.Lock()
+	tm := e.term
+	e.mu.Unlock()
+	if tm != nil {
+		tm.StopTask(taskID)
+	}
+}
+
+// reapDoneSessions stops workers and terminals for any task that was marked done
+// externally (for example, via the MCP CLI subprocess).
+func (e *Engine) reapDoneSessions() {
+	seen := make(map[string]bool)
+	e.mu.Lock()
+	tm := e.term
+	for id := range e.workerCancels {
+		seen[id] = true
+	}
+	e.mu.Unlock()
+	if tm != nil {
+		for _, id := range tm.ListActive() {
+			seen[id] = true
+		}
+	}
+	for id := range seen {
+		if t, err := e.store.GetTask(id); err == nil && t.Status == store.StatusDone {
+			e.StopTaskSessions(id)
+		}
+	}
+}
+
 func (e *Engine) Stop() {
 	e.mu.Lock()
 	cancel := e.cancel
@@ -219,6 +253,7 @@ func (e *Engine) loop(ctx context.Context) {
 		case <-watchTicker.C:
 			if v, err := e.store.DataVersion(); err == nil && v != lastDataVer {
 				lastDataVer = v
+				e.reapDoneSessions()
 				e.emit("board:updated")
 				e.tick(ctx)
 			}
@@ -619,7 +654,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	}
 
 	wtPath := paths.WorktreePath(proj.Slug, task.ID)
-	branch, err := gitutil.EnsureWorktree(proj.RepoPath, proj.BaseBranch, wtPath, task.ID)
+	actualWtPath, branch, err := gitutil.EnsureWorktree(proj.RepoPath, proj.BaseBranch, wtPath, task.ID)
 	if err != nil {
 		errMsg := fmt.Sprintf("worktree setup failed: %v", err)
 		writeLog("ERROR: %s", errMsg)
@@ -629,10 +664,10 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		}
 		return
 	}
-	writeLog("Worktree ready at %s (branch %s)", wtPath, branch)
+	writeLog("Worktree ready at %s (branch %s)", actualWtPath, branch)
 
 	_, _, _ = e.store.UpdateTask(task.ID, store.UpdateTaskInput{
-		WorktreePath: &wtPath,
+		WorktreePath: &actualWtPath,
 		Branch:       &branch,
 	})
 	e.emit("board:updated")

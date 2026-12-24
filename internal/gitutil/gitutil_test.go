@@ -33,17 +33,40 @@ func TestWorktreeDiffAndMerge(t *testing.T) {
 	}
 
 	wt := filepath.Join(t.TempDir(), "wt-t_abc123")
-	branch, err := EnsureWorktree(repo, "main", wt, "t_abc123")
+	actualWT, branch, err := EnsureWorktree(repo, "main", wt, "t_abc123")
 	if err != nil {
 		t.Fatalf("EnsureWorktree: %v", err)
+	}
+	if actualWT != wt {
+		t.Fatalf("expected actualWT %s, got %s", wt, actualWT)
 	}
 	if branch != "card/t_abc123" {
 		t.Fatalf("expected card/t_abc123, got %s", branch)
 	}
 
+	// Re-running EnsureWorktree with a different target path should reuse the existing worktree.
+	altWT := filepath.Join(t.TempDir(), "wt-alt-t_abc123")
+	reusedWT, reusedBranch, err := EnsureWorktree(repo, "main", altWT, "t_abc123")
+	if err != nil {
+		t.Fatalf("EnsureWorktree reuse: %v", err)
+	}
+	if reusedWT != wt {
+		t.Fatalf("expected reusedWT %s, got %s", wt, reusedWT)
+	}
+	if reusedBranch != branch {
+		t.Fatalf("expected reusedBranch %s, got %s", branch, reusedBranch)
+	}
+
 	if err := os.WriteFile(filepath.Join(wt, "README.md"), []byte("# Hello\nWorld!\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if dirty, _, err := HasUncommittedChanges(wt); err != nil || !dirty {
+		t.Fatalf("expected dirty worktree, dirty=%v err=%v", dirty, err)
+	}
+	if err := RemoveWorktree(repo, wt); err == nil {
+		t.Fatalf("expected RemoveWorktree to refuse dirty worktree")
+	}
+
 	diff, err := Diff(wt, "main")
 	if err != nil {
 		t.Fatalf("Diff: %v", err)
@@ -52,8 +75,19 @@ func TestWorktreeDiffAndMerge(t *testing.T) {
 		t.Fatalf("expected diff to contain +World!, got:\n%s", diff)
 	}
 
+	if ahead := CountAheadCommits(wt, "main"); ahead != 0 {
+		t.Fatalf("expected 0 ahead commits before commit, got %d", ahead)
+	}
+
 	run(wt, "add", ".")
 	run(wt, "commit", "-m", "add world")
+
+	if dirty, _, err := HasUncommittedChanges(wt); err != nil || dirty {
+		t.Fatalf("expected clean worktree after commit, dirty=%v err=%v", dirty, err)
+	}
+	if ahead := CountAheadCommits(wt, "main"); ahead != 1 {
+		t.Fatalf("expected 1 ahead commit after commit, got %d", ahead)
+	}
 
 	if _, err := MergeTaskBranch(repo, "main", wt, branch); err != nil {
 		t.Fatalf("MergeTaskBranch: %v", err)
@@ -65,5 +99,38 @@ func TestWorktreeDiffAndMerge(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "World!") {
 		t.Fatalf("expected merged README to contain World!, got %s", string(data))
+	}
+}
+
+func TestRemoveCleanWorktree(t *testing.T) {
+	repo := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	run(repo, "init", "-b", "main")
+	run(repo, "config", "user.email", "test@example.com")
+	run(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "initial")
+
+	wt := filepath.Join(t.TempDir(), "wt-clean")
+	actualWT, _, err := EnsureWorktree(repo, "main", wt, "t_clean")
+	if err != nil {
+		t.Fatalf("EnsureWorktree: %v", err)
+	}
+	if err := RemoveWorktree(repo, actualWT); err != nil {
+		t.Fatalf("RemoveWorktree clean: %v", err)
+	}
+	if _, err := os.Stat(actualWT); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree dir to be removed, stat err=%v", err)
 	}
 }

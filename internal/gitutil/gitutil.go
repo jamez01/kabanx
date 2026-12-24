@@ -51,20 +51,49 @@ func IsGitRepo(repoPath string) bool {
 	return err == nil && out == "true"
 }
 
+// findWorktreeForBranch returns the path of an existing registered worktree that
+// currently has branch checked out, or "" if none is found.
+func findWorktreeForBranch(repoPath, branch string) string {
+	out, err := runGit(repoPath, "worktree", "list", "--porcelain")
+	if err != nil || out == "" {
+		return ""
+	}
+	wantRef := "refs/heads/" + branch
+	var currentPath string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			currentPath = strings.TrimSpace(strings.TrimPrefix(line, "worktree "))
+		case strings.HasPrefix(line, "branch "):
+			ref := strings.TrimSpace(strings.TrimPrefix(line, "branch "))
+			if ref == wantRef && currentPath != "" {
+				if info, statErr := os.Stat(currentPath); statErr == nil && info.IsDir() {
+					return currentPath
+				}
+			}
+		case line == "":
+			currentPath = ""
+		}
+	}
+	return ""
+}
+
 // EnsureWorktree creates or reuses an isolated git worktree at worktreePath on branch card/<taskID>
-// branched off baseBranch.
-func EnsureWorktree(repoPath, baseBranch, worktreePath, taskID string) (branch string, err error) {
+// branched off baseBranch. If card/<taskID> is already checked out in another registered worktree,
+// that existing worktree path is reused and returned as actualPath.
+func EnsureWorktree(repoPath, baseBranch, worktreePath, taskID string) (actualPath, branch string, err error) {
 	branch = "card/" + taskID
 
 	if info, statErr := os.Stat(worktreePath); statErr == nil && info.IsDir() {
 		if IsGitRepo(worktreePath) {
-			return branch, nil
+			return worktreePath, branch, nil
 		}
 		_ = os.RemoveAll(worktreePath)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(worktreePath), 0o755); err != nil {
-		return "", fmt.Errorf("mkdir worktree parent: %w", err)
+		return "", "", fmt.Errorf("mkdir worktree parent: %w", err)
 	}
 
 	// Prune stale worktree metadata first (best-effort)
@@ -72,10 +101,13 @@ func EnsureWorktree(repoPath, baseBranch, worktreePath, taskID string) (branch s
 
 	// Check if branch already exists
 	if _, verifyErr := runGit(repoPath, "rev-parse", "--verify", "refs/heads/"+branch); verifyErr == nil {
-		if _, err := runGit(repoPath, "worktree", "add", worktreePath, branch); err != nil {
-			return "", err
+		if existing := findWorktreeForBranch(repoPath, branch); existing != "" {
+			return existing, branch, nil
 		}
-		return branch, nil
+		if _, err := runGit(repoPath, "worktree", "add", worktreePath, branch); err != nil {
+			return "", "", err
+		}
+		return worktreePath, branch, nil
 	}
 
 	if strings.TrimSpace(baseBranch) == "" {
@@ -85,10 +117,66 @@ func EnsureWorktree(repoPath, baseBranch, worktreePath, taskID string) (branch s
 	if _, err := runGit(repoPath, "worktree", "add", "-b", branch, worktreePath, baseBranch); err != nil {
 		// Fallback to HEAD if baseBranch doesn't exist locally yet
 		if _, err2 := runGit(repoPath, "worktree", "add", "-b", branch, worktreePath, "HEAD"); err2 != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return branch, nil
+	return worktreePath, branch, nil
+}
+
+// HasUncommittedChanges reports whether worktreePath has staged, unstaged, or untracked changes.
+// If worktreePath is empty or no longer exists on disk, it returns false with no error.
+func HasUncommittedChanges(worktreePath string) (bool, string, error) {
+	if worktreePath == "" {
+		return false, "", nil
+	}
+	if _, err := os.Stat(worktreePath); err != nil {
+		if os.IsNotExist(err) {
+			return false, "", nil
+		}
+		return false, "", err
+	}
+	porcelain, err := runGit(worktreePath, "status", "--porcelain")
+	if err != nil {
+		return false, "", err
+	}
+	return porcelain != "", porcelain, nil
+}
+
+// RemoveWorktree removes a clean git worktree and prunes stale metadata.
+// It does not pass --force, so git itself refuses to delete uncommitted work.
+func RemoveWorktree(repoPath, worktreePath string) error {
+	if worktreePath == "" {
+		return nil
+	}
+	if _, err := os.Stat(worktreePath); err != nil {
+		if os.IsNotExist(err) {
+			_, _ = runGit(repoPath, "worktree", "prune")
+			return nil
+		}
+		return err
+	}
+	if _, err := runGit(repoPath, "worktree", "remove", worktreePath); err != nil {
+		return err
+	}
+	_, _ = runGit(repoPath, "worktree", "prune")
+	return nil
+}
+
+// CountAheadCommits returns the number of commits in worktreePath ahead of baseBranch.
+func CountAheadCommits(worktreePath, baseBranch string) int {
+	if worktreePath == "" || baseBranch == "" {
+		return 0
+	}
+	if _, err := os.Stat(worktreePath); err != nil {
+		return 0
+	}
+	cnt, err := runGit(worktreePath, "rev-list", "--count", baseBranch+"..HEAD")
+	if err != nil {
+		return 0
+	}
+	n := 0
+	_, _ = fmt.Sscanf(strings.TrimSpace(cnt), "%d", &n)
+	return n
 }
 
 // Diff returns the combined committed diff against baseBranch and any uncommitted diff

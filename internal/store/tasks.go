@@ -467,7 +467,12 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 		cur.Summary = in.Summary
 	}
 	if in.WorktreePath != nil {
-		cur.WorktreePath = in.WorktreePath
+		w := strings.TrimSpace(*in.WorktreePath)
+		if w == "" {
+			cur.WorktreePath = nil
+		} else {
+			cur.WorktreePath = &w
+		}
 	}
 	if in.Branch != nil {
 		cur.Branch = in.Branch

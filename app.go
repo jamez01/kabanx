@@ -25,10 +25,11 @@ import (
 )
 
 type BoardSnapshot struct {
-	Projects []store.Project       `json:"projects"`
-	Tasks    []store.Task          `json:"tasks"`
-	Events   []store.Event         `json:"events"`
-	Engine   engine.StatusSnapshot `json:"engine"`
+	Projects        []store.Project       `json:"projects"`
+	Tasks           []store.Task          `json:"tasks"`
+	Events          []store.Event         `json:"events"`
+	Engine          engine.StatusSnapshot `json:"engine"`
+	UnmergedCommits map[string]int        `json:"unmerged_commits,omitempty"`
 }
 
 type Diagnostics struct {
@@ -107,11 +108,28 @@ func (a *App) GetBoard(projectSlug string) (*BoardSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	projBase := make(map[string]string, len(projects))
+	for _, p := range projects {
+		projBase[p.Slug] = p.BaseBranch
+	}
+	unmerged := make(map[string]int)
+	for _, t := range tasks {
+		if t.Status == store.StatusDone || t.Status == store.StatusIgnored {
+			continue
+		}
+		if t.WorktreePath == nil || *t.WorktreePath == "" {
+			continue
+		}
+		if ahead := gitutil.CountAheadCommits(*t.WorktreePath, projBase[t.ProjectSlug]); ahead > 0 {
+			unmerged[t.ID] = ahead
+		}
+	}
 	return &BoardSnapshot{
-		Projects: projects,
-		Tasks:    tasks,
-		Events:   events,
-		Engine:   a.engine.Status(),
+		Projects:        projects,
+		Tasks:           tasks,
+		Events:          events,
+		Engine:          a.engine.Status(),
+		UnmergedCommits: unmerged,
 	}, nil
 }
 
@@ -225,6 +243,30 @@ func (a *App) CreateTask(in store.CreateTaskInput) (*store.Task, error) {
 }
 
 func (a *App) UpdateTask(taskID string, in store.UpdateTaskInput) (*store.Task, error) {
+	if in.Status != nil && strings.TrimSpace(*in.Status) == store.StatusDone {
+		detail, err := a.store.GetTaskDetail(taskID)
+		if err != nil {
+			return nil, err
+		}
+		if detail.Task.Status != store.StatusDone && detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
+			wtPath := *detail.Task.WorktreePath
+			dirty, porcelain, err := gitutil.HasUncommittedChanges(wtPath)
+			if err != nil {
+				return nil, fmt.Errorf("failed to inspect worktree %s: %w", wtPath, err)
+			}
+			if dirty {
+				return nil, fmt.Errorf("cannot mark task done: worktree has uncommitted changes; commit them first:\n%s", porcelain)
+			}
+			a.engine.StopTaskSessions(taskID)
+			if err := gitutil.RemoveWorktree(detail.Project.RepoPath, wtPath); err != nil {
+				return nil, fmt.Errorf("cannot mark task done: failed to remove worktree %s: %w", wtPath, err)
+			}
+			empty := ""
+			in.WorktreePath = &empty
+		} else if detail.Task.Status != store.StatusDone {
+			a.engine.StopTaskSessions(taskID)
+		}
+	}
 	t, _, err := a.store.UpdateTask(taskID, in)
 	if err != nil {
 		return nil, err
@@ -348,14 +390,17 @@ func (a *App) MergeTask(taskID string) (string, error) {
 		return "", err
 	}
 	done := store.StatusDone
+	emptyWT := ""
 	summary := "Merged " + branch + " into " + detail.Project.BaseBranch
 	_, _, err = a.store.UpdateTask(taskID, store.UpdateTaskInput{
-		Status:  &done,
-		Summary: &summary,
+		Status:       &done,
+		Summary:      &summary,
+		WorktreePath: &emptyWT,
 	})
 	if err != nil {
 		return out, err
 	}
+	a.engine.StopTaskSessions(taskID)
 	a.emitBoard()
 	a.engine.TriggerTick()
 	return out, nil
@@ -516,6 +561,10 @@ func (a *App) StopTaskTerminal(taskID, role string) error {
 
 func (a *App) ListActiveTerminals() []string {
 	return a.term.ListActive()
+}
+
+func (a *App) GetTaskTerminalRoles(taskID string) []string {
+	return a.term.ActiveRoles(taskID)
 }
 
 // LaunchAgentTerminal attaches to the card's existing running agent session,

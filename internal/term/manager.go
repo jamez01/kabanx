@@ -583,6 +583,42 @@ func (m *Manager) ListActive() []string {
 	return out
 }
 
+// ActiveRoles returns sorted running terminal role names for taskID.
+func (m *Manager) ActiveRoles(taskID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var roles []string
+	for _, s := range m.sessions {
+		if s.taskID != taskID {
+			continue
+		}
+		s.mu.Lock()
+		running := s.running
+		s.mu.Unlock()
+		if running {
+			roles = append(roles, s.role)
+		}
+	}
+	sort.Strings(roles)
+	return roles
+}
+
+// StopTask terminates all terminal sessions (agent, shell, etc.) for taskID.
+func (m *Manager) StopTask(taskID string) {
+	m.mu.Lock()
+	var roles []string
+	for _, s := range m.sessions {
+		if s.taskID == taskID {
+			roles = append(roles, s.role)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, role := range roles {
+		_ = m.Stop(taskID, role)
+	}
+}
+
 // CloseAll terminates every active terminal session cleanly.
 func (m *Manager) CloseAll() {
 	type target struct {

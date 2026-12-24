@@ -201,6 +201,18 @@ func TestManagerSeparateAgentAndShellPerCard(t *testing.T) {
 		t.Fatalf("expected agent to remain running after stopping shell")
 	}
 
+	// StopTask terminates all remaining sessions for t_1 only.
+	if _, err := m.Start("t_1", "/tmp", 80, 24); err != nil {
+		t.Fatalf("Start shell t_1 failed: %v", err)
+	}
+	if _, err := m.Start("t_2", "/tmp", 80, 24); err != nil {
+		t.Fatalf("Start shell t_2 failed: %v", err)
+	}
+	m.StopTask("t_1")
+	if active := m.ListActive(); len(active) != 1 || active[0] != "t_2" {
+		t.Fatalf("expected only t_2 active after StopTask(t_1), got %v", active)
+	}
+
 	m.CloseAll()
 	if active := m.ListActive(); len(active) != 0 {
 		t.Fatalf("expected empty active list after CloseAll, got %v", active)

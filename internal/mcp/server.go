@@ -327,14 +327,36 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 		if strings.TrimSpace(args.TaskID) == "" {
 			return map[string]string{"error": "task_id is required"}, true
 		}
-		t, promoted, err := srv.store.UpdateTask(args.TaskID, store.UpdateTaskInput{
+		in := store.UpdateTaskInput{
 			Status:   args.Status,
 			Title:    args.Title,
 			Body:     args.Body,
 			Assignee: args.Assignee,
 			Priority: args.Priority,
 			Summary:  args.Summary,
-		})
+		}
+		if args.Status != nil && strings.TrimSpace(*args.Status) == store.StatusDone {
+			detail, dErr := srv.store.GetTaskDetail(args.TaskID)
+			if dErr != nil {
+				return map[string]string{"error": dErr.Error()}, true
+			}
+			if detail.Task.Status != store.StatusDone && detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
+				wtPath := *detail.Task.WorktreePath
+				dirty, porcelain, cErr := gitutil.HasUncommittedChanges(wtPath)
+				if cErr != nil {
+					return map[string]string{"error": fmt.Sprintf("failed to inspect worktree %s: %v", wtPath, cErr)}, true
+				}
+				if dirty {
+					return map[string]string{"error": fmt.Sprintf("cannot mark task done: worktree has uncommitted changes; commit them first:\n%s", porcelain)}, true
+				}
+				if rErr := gitutil.RemoveWorktree(detail.Project.RepoPath, wtPath); rErr != nil {
+					return map[string]string{"error": fmt.Sprintf("cannot mark task done: failed to remove worktree %s: %v", wtPath, rErr)}, true
+				}
+				empty := ""
+				in.WorktreePath = &empty
+			}
+		}
+		t, promoted, err := srv.store.UpdateTask(args.TaskID, in)
 		if err != nil {
 			return map[string]string{"error": err.Error()}, true
 		}
@@ -489,10 +511,12 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			return map[string]string{"error": err.Error()}, true
 		}
 		done := store.StatusDone
+		emptyWT := ""
 		summary := "Merged " + branch + " into " + detail.Project.BaseBranch
 		t, promoted, err := srv.store.UpdateTask(args.TaskID, store.UpdateTaskInput{
-			Status:  &done,
-			Summary: &summary,
+			Status:       &done,
+			Summary:      &summary,
+			WorktreePath: &emptyWT,
 		})
 		if err != nil {
 			return map[string]string{"error": err.Error()}, true
