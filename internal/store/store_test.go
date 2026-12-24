@@ -143,3 +143,116 @@ func TestStoreStateRules(t *testing.T) {
 		t.Fatalf("expected child status ready after promotion, got %s", refreshedChild.Status)
 	}
 }
+
+func TestGlobalSettingsRoundTripAndValidation(t *testing.T) {
+	s := openTestStore(t)
+
+	// Tool permissions defaults & save
+	perms, err := s.GetRoleToolPermissions()
+	if err != nil {
+		t.Fatalf("GetRoleToolPermissions: %v", err)
+	}
+	if !strings.Contains(perms.Worker, "mcp__kabanx__*") || !strings.Contains(perms.Manager, "mcp__kabanx__*") || !strings.Contains(perms.Discovery, "mcp__kabanx__*") {
+		t.Fatalf("expected mcp__kabanx__* in all default role permissions: %+v", perms)
+	}
+	perms.Worker = "Read,Edit,Bash(go test *)"
+	if err := s.SaveRoleToolPermissions(perms); err != nil {
+		t.Fatalf("SaveRoleToolPermissions: %v", err)
+	}
+	gotPerms, err := s.GetRoleToolPermissions()
+	if err != nil || gotPerms.Worker != "Read,Edit,Bash(go test *)" {
+		t.Fatalf("unexpected saved permissions: %+v %v", gotPerms, err)
+	}
+
+	// MCP config always enforces built-in kabanx enabled for all roles
+	mcpCfg, err := s.GetMCPConfig()
+	if err != nil {
+		t.Fatalf("GetMCPConfig: %v", err)
+	}
+	if len(mcpCfg.Servers) != 1 || mcpCfg.Servers[0].ID != BuiltinKabanx || !mcpCfg.Servers[0].Builtin {
+		t.Fatalf("expected built-in kabanx server, got %+v", mcpCfg.Servers)
+	}
+
+	// Attempt to disable/remove kabanx + add custom stdio and http servers
+	custom := MCPConfig{
+		Servers: []MCPServerConfig{
+			{
+				ID:               BuiltinKabanx,
+				Builtin:          false,
+				EnabledWorker:    false,
+				EnabledManager:   false,
+				EnabledDiscovery: false,
+			},
+			{
+				ID:               "context7",
+				Name:             "Context7",
+				Transport:        TransportStdio,
+				Command:          "npx",
+				Args:             []string{"-y", "@upstash/context7-mcp"},
+				EnabledWorker:    true,
+				EnabledManager:   false,
+				EnabledDiscovery: true,
+			},
+			{
+				ID:             "docs-http",
+				Transport:      TransportHTTP,
+				URL:            "https://example.com/mcp",
+				EnabledManager: true,
+			},
+		},
+	}
+	if err := s.SaveMCPConfig(custom); err != nil {
+		t.Fatalf("SaveMCPConfig: %v", err)
+	}
+	loadedMCP, err := s.GetMCPConfig()
+	if err != nil {
+		t.Fatalf("GetMCPConfig after save: %v", err)
+	}
+	if len(loadedMCP.Servers) != 3 {
+		t.Fatalf("expected 3 servers, got %d: %+v", len(loadedMCP.Servers), loadedMCP.Servers)
+	}
+	kb := loadedMCP.Servers[0]
+	if kb.ID != BuiltinKabanx || !kb.Builtin || !kb.EnabledWorker || !kb.EnabledManager || !kb.EnabledDiscovery {
+		t.Fatalf("kabanx must remain locked enabled for all roles, got %+v", kb)
+	}
+	wWild := loadedMCP.EnabledToolWildcards(RoleWorker)
+	if len(wWild) != 2 || wWild[0] != "mcp__kabanx__*" || wWild[1] != "mcp__context7__*" {
+		t.Fatalf("unexpected worker MCP wildcards: %v", wWild)
+	}
+	mWild := loadedMCP.EnabledToolWildcards(RoleManager)
+	if len(mWild) != 2 || mWild[0] != "mcp__kabanx__*" || mWild[1] != "mcp__docs-http__*" {
+		t.Fatalf("unexpected manager MCP wildcards: %v", mWild)
+	}
+
+	// Reject invalid MCP configs
+	if err := s.SaveMCPConfig(MCPConfig{Servers: []MCPServerConfig{{ID: "BAD ID", Command: "npx"}}}); err == nil {
+		t.Fatalf("expected error for invalid MCP server ID")
+	}
+	if err := s.SaveMCPConfig(MCPConfig{Servers: []MCPServerConfig{{ID: "missing-cmd", Transport: TransportStdio}}}); err == nil {
+		t.Fatalf("expected error for missing command")
+	}
+	if err := s.SaveMCPConfig(MCPConfig{Servers: []MCPServerConfig{{ID: "bad-url", Transport: TransportHTTP, URL: "ftp://example.com"}}}); err == nil {
+		t.Fatalf("expected error for invalid URL")
+	}
+
+	// Prompt config defaults, single textarea per role, preserves explicit clear
+	pc, err := s.GetPromptConfig()
+	if err != nil {
+		t.Fatalf("GetPromptConfig: %v", err)
+	}
+	if pc.Worker == "" || pc.Manager == "" || pc.Discovery == "" {
+		t.Fatalf("expected non-empty default prompts: %+v", pc)
+	}
+	pc.Worker = "Custom worker rule"
+	pc.Manager = ""
+	if err := s.SavePromptConfig(pc); err != nil {
+		t.Fatalf("SavePromptConfig: %v", err)
+	}
+	gotPC, err := s.GetPromptConfig()
+	if err != nil {
+		t.Fatalf("GetPromptConfig after save: %v", err)
+	}
+	if gotPC.Worker != "Custom worker rule" || gotPC.Manager != "" {
+		t.Fatalf("expected preserved custom & cleared prompt, got %+v", gotPC)
+	}
+}

@@ -593,19 +593,14 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 		"Working on task %s in project %s. Call kanban_show('%s') first to read requirements and any task_messages.",
 		detail.Task.ID, detail.Project.Slug, detail.Task.ID,
 	)
-	allowedTools := detail.Project.AllowedTools
-	if detail.Task.ExtraAllowedTools != nil && strings.TrimSpace(*detail.Task.ExtraAllowedTools) != "" {
-		extra := strings.TrimSpace(*detail.Task.ExtraAllowedTools)
-		if strings.TrimSpace(allowedTools) != "" {
-			allowedTools += "," + extra
-		} else {
-			allowedTools = extra
-		}
-	}
+	prompt = a.engine.AppendRolePrompt(prompt, store.RoleWorker)
+	allowedTools := a.engine.EffectiveAllowedTools(store.RoleWorker, detail.Project.AllowedTools, detail.Task.ExtraAllowedTools)
+	mcpCfgPath, _ := a.engine.WriteRoleMCPConfigPersistent(store.RoleWorker)
 	args := provider.BuildInteractiveArgs(prov.ID, provider.RunSpec{
 		Prompt:       prompt,
 		Model:        aiCfg.WorkerModel,
 		AllowedTools: allowedTools,
+		MCPConfig:    mcpCfgPath,
 	})
 	return a.term.StartCommand(term.CommandSpec{
 		TaskID:  taskID,
@@ -669,6 +664,66 @@ func (a *App) GetAIConfig() (store.AIConfig, error) {
 
 func (a *App) SaveAIConfig(cfg store.AIConfig) error {
 	return a.store.SaveAIConfig(cfg)
+}
+
+// --- Global Tool Permissions ---
+
+func (a *App) GetRoleToolPermissions() (store.RoleToolPermissions, error) {
+	return a.store.GetRoleToolPermissions()
+}
+
+func (a *App) GetDefaultRoleToolPermissions() store.RoleToolPermissions {
+	return store.DefaultRoleToolPermissions()
+}
+
+func (a *App) SaveRoleToolPermissions(cfg store.RoleToolPermissions) error {
+	return a.store.SaveRoleToolPermissions(cfg)
+}
+
+// --- Global MCP Settings ---
+
+func (a *App) GetMCPConfig() (store.MCPConfig, error) {
+	return a.store.GetMCPConfig()
+}
+
+// SaveMCPConfig validates, persists, and immediately syncs global MCP config
+// to all installed non-flag AI CLIs (OpenCode, Antigravity, Codex, Gemini).
+func (a *App) SaveMCPConfig(cfg store.MCPConfig) ([]provider.MCPSyncResult, error) {
+	if err := a.store.SaveMCPConfig(cfg); err != nil {
+		return nil, err
+	}
+	norm, err := a.store.GetMCPConfig()
+	if err != nil {
+		return nil, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	exe, _ = filepath.Abs(exe)
+	return provider.SyncGlobalMCPConfigs(norm, exe, a.dbPath), nil
+}
+
+func (a *App) HasMCPToggleConflict(cfg store.MCPConfig) bool {
+	return provider.HasRoleToggleConflict(cfg)
+}
+
+// --- Prompt Configurator ---
+
+func (a *App) GetPromptConfig() (store.PromptConfig, error) {
+	return a.store.GetPromptConfig()
+}
+
+func (a *App) GetDefaultPromptConfig() store.PromptConfig {
+	return store.DefaultPromptConfig()
+}
+
+func (a *App) SavePromptConfig(cfg store.PromptConfig) error {
+	return a.store.SavePromptConfig(cfg)
+}
+
+func (a *App) GetCorePromptPreview(role string) string {
+	return engine.CorePromptPreview(role)
 }
 
 func (a *App) RegisterProviderMCP(providerID string) (string, error) {

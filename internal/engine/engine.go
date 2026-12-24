@@ -470,7 +470,7 @@ func (e *Engine) setLastMessage(msg string) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) writeMCPConfig() (string, func(), error) {
+func (e *Engine) writeMCPConfigForRole(role string) (string, func(), error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", nil, err
@@ -479,30 +479,92 @@ func (e *Engine) writeMCPConfig() (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	cfg := map[string]any{
-		"mcpServers": map[string]any{
-			"kabanx": map[string]any{
-				"command": exe,
-				"args":    []string{"mcp", "--db", e.dbPath},
-			},
-		},
-	}
-	raw, err := json.Marshal(cfg)
+	mcpCfg, err := e.store.GetMCPConfig()
 	if err != nil {
-		return "", nil, err
+		mcpCfg = store.DefaultMCPConfig()
 	}
-	f, err := os.CreateTemp("", "kabanx-mcp-*.json")
+	return provider.WriteTempMCPConfigForRole(mcpCfg, role, exe, e.dbPath)
+}
+
+// WriteRoleMCPConfigPersistent writes a 0600 role-specific MCP config file in the
+// kabanx data directory so long-lived interactive terminal agents always have access
+// to the kabanx MCP (plus any role-enabled custom MCP servers).
+func (e *Engine) WriteRoleMCPConfigPersistent(role string) (string, error) {
+	exe, err := os.Executable()
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	path := f.Name()
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return "", nil, err
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		return "", err
 	}
-	_ = f.Close()
-	return path, func() { _ = os.Remove(path) }, nil
+	mcpCfg, err := e.store.GetMCPConfig()
+	if err != nil {
+		mcpCfg = store.DefaultMCPConfig()
+	}
+	raw, err := provider.BuildMCPJSONForRole(mcpCfg, role, exe, e.dbPath)
+	if err != nil {
+		return "", err
+	}
+	dir := paths.DataDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "mcp-"+strings.ToLower(strings.TrimSpace(role))+".json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// AppendRolePrompt appends the user's configured additive prompt for role onto base.
+// The core context prompt in base is always preserved verbatim.
+func (e *Engine) AppendRolePrompt(base, role string) string {
+	pc, err := e.store.GetPromptConfig()
+	if err != nil {
+		return base
+	}
+	addon := pc.ForRole(role)
+	if addon == "" {
+		return base
+	}
+	return strings.TrimRight(base, "\n") + "\n\n## Additional Instructions\n" + addon
+}
+
+// EffectiveAllowedTools computes the deduplicated comma-separated tool list for role,
+// merging global role permissions, optional project/task overrides, and all MCP wildcards
+// enabled for role (always including mcp__kabanx__*).
+func (e *Engine) EffectiveAllowedTools(role, projectTools string, extra *string) string {
+	perms, _ := e.store.GetRoleToolPermissions()
+	mcpCfg, _ := e.store.GetMCPConfig()
+	wildcards := strings.Join(mcpCfg.EnabledToolWildcards(role), ",")
+	var globalForRole string
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case store.RoleManager:
+		globalForRole = perms.Manager
+	case store.RoleDiscovery:
+		globalForRole = perms.Discovery
+	default:
+		globalForRole = perms.Worker
+	}
+	extraStr := ""
+	if extra != nil {
+		extraStr = *extra
+	}
+	return mergeToolLists(globalForRole, projectTools, extraStr, "mcp__kabanx__*", wildcards)
+}
+
+// CorePromptPreview returns a read-only summary of the built-in context prompt
+// kabanx always prepends for the given role.
+func CorePromptPreview(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case store.RoleManager:
+		return "You are the kabanx Kanban manager agent. Review the current multi-repo board state below.\nAvailable worker slots: <N> (enforce max 1 concurrent running task per project_slug).\n1. Inspect triage tasks; break oversized items into concrete parent/child tasks via mcp__kabanx__kanban_create or promote clear tasks to ready via mcp__kabanx__kanban_update.\n2. Choose up to <N> ready task IDs to dispatch next.\n3. Respond with a concise JSON object on the last line: {\"dispatch\":[\"t_...\"],\"reasoning\":\"brief explanation\"}."
+	case store.RoleDiscovery:
+		return "You are the kabanx work discovery and prioritization agent.\nYour job is to discover ONLY actionable, incomplete work belonging to the current user, deduplicate rigorously across ALL sources (GitHub, notes, local repos, existing board tasks), verify items aren't already complete, and create/update cards using mcp__kabanx__* tools."
+	default:
+		return "Claimed task <ID> in project <SLUG>. Call kanban_show('<ID>') first to read requirements, parent handoff summary, and any user replies in task_messages. Complete the work in this worktree. If a tool or command is denied, call kanban_block('<ID>', reason='...', requested_tools='...') and exit. If waiting on others, call kanban_update('<ID>', status='waiting', summary='...') and exit. When finished, call kanban_update('<ID>', status='review', summary='...') and exit."
+	}
 }
 
 type managerOutput struct {
@@ -517,7 +579,7 @@ func (e *Engine) runManagerPass(
 	triage, ready, running, blocked []store.Task,
 	availableSlots int,
 ) ([]string, string) {
-	cfgPath, cleanup, err := e.writeMCPConfig()
+	cfgPath, cleanup, err := e.writeMCPConfigForRole(store.RoleManager)
 	if err != nil {
 		return nil, ""
 	}
@@ -533,7 +595,7 @@ func (e *Engine) runManagerPass(
 	}
 	stateJSON, _ := json.MarshalIndent(stateSummary, "", "  ")
 
-	prompt := fmt.Sprintf(`You are the kabanx Kanban manager agent. Review the current multi-repo board state below.
+	basePrompt := fmt.Sprintf(`You are the kabanx Kanban manager agent. Review the current multi-repo board state below.
 Available worker slots: %d (enforce max 1 concurrent running task per project_slug).
 
 Your responsibilities:
@@ -543,6 +605,7 @@ Your responsibilities:
 
 Board state:
 %s`, availableSlots, availableSlots, string(stateJSON))
+	prompt := e.AppendRolePrompt(basePrompt, store.RoleManager)
 
 	mctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -560,7 +623,7 @@ Board state:
 	mgrArgs := provider.BuildArgs(mgrProvID, provider.RunSpec{
 		Prompt:       prompt,
 		Model:        aiCfg.WorkerModel,
-		AllowedTools: "mcp__kabanx__*",
+		AllowedTools: e.EffectiveAllowedTools(store.RoleManager, "", nil),
 		MCPConfig:    cfgPath,
 		MaxTurns:     8,
 	})
@@ -672,7 +735,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	})
 	e.emit("board:updated")
 
-	cfgPath, cleanup, err := e.writeMCPConfig()
+	cfgPath, cleanup, err := e.writeMCPConfigForRole(store.RoleWorker)
 	if err != nil {
 		errMsg := fmt.Sprintf("mcp config creation failed: %v", err)
 		writeLog("ERROR: %s", errMsg)
@@ -684,10 +747,11 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	}
 	defer cleanup()
 
-	prompt := fmt.Sprintf(
+	basePrompt := fmt.Sprintf(
 		"Claimed task %s in project %s. Call kanban_show('%s') first to read requirements, parent handoff summary, and any user replies in task_messages. Complete the work in this worktree. If a tool or command fails because you don't have permission (denied/not allowed), do NOT give up or keep retrying — call kanban_block('%s', reason='Permission needed: <exact tool/command and why>', requested_tools='<comma-separated tool patterns like Bash(gh pr *)>') and exit. If you are waiting on another person, external team, or PR review (not the user's own decision), call kanban_update('%s', status='waiting', summary='<who/what we are waiting on>') and exit. If you need the user's own input or decision to proceed, call kanban_block('%s', reason='<specific question or blocker>') and exit. When finished, call kanban_update('%s', status='review', summary='<concise handoff>') and exit.",
 		task.ID, proj.Slug, task.ID, task.ID, task.ID, task.ID, task.ID,
 	)
+	prompt := e.AppendRolePrompt(basePrompt, store.RoleWorker)
 
 	aiCfg, _ := e.store.GetAIConfig()
 	workerProvID := aiCfg.WorkerProvider
@@ -696,7 +760,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	}
 	workerModel := aiCfg.WorkerModel
 
-	allowedTools := mergeAllowedTools(proj.AllowedTools, task.ExtraAllowedTools)
+	allowedTools := e.EffectiveAllowedTools(store.RoleWorker, proj.AllowedTools, task.ExtraAllowedTools)
 
 	runBin := ""
 	provLabel := workerProvID
@@ -918,13 +982,19 @@ func mergeAllowedTools(projectTools string, extra *string) string {
 	if extra == nil || strings.TrimSpace(*extra) == "" {
 		return base
 	}
+	return mergeToolLists(base, *extra)
+}
+
+func mergeToolLists(parts ...string) string {
 	seen := make(map[string]bool)
 	var out []string
-	for _, part := range append(strings.Split(base, ","), strings.Split(*extra, ",")...) {
-		p := strings.TrimSpace(part)
-		if p != "" && !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	for _, group := range parts {
+		for _, part := range strings.Split(group, ",") {
+			p := strings.TrimSpace(part)
+			if p != "" && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
 		}
 	}
 	return strings.Join(out, ",")

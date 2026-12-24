@@ -436,41 +436,210 @@
 
   <!-- Settings & Diagnostics Modal -->
   <div id="settings-modal" class="modal-overlay hidden">
-    <div class="modal modal-lg" style="max-width:680px;">
+    <div class="modal modal-lg" style="max-width:820px; max-height:88vh;">
       <div class="modal-header">
-        <h3>Settings & Diagnostics</h3>
+        <h3>Settings &amp; Diagnostics</h3>
         <button class="btn-close" data-close="settings-modal">&times;</button>
       </div>
+      <div class="modal-tabs" id="settings-tabs">
+        <button class="tab active" data-stab="general" type="button">General</button>
+        <button class="tab" data-stab="permissions" type="button">Tool Permissions</button>
+        <button class="tab" data-stab="mcp" type="button">MCP Servers</button>
+        <button class="tab" data-stab="prompts" type="button">Prompts</button>
+        <button class="tab" data-stab="diagnostics" type="button">Diagnostics</button>
+      </div>
       <div class="modal-body form-grid">
-        <div class="row-2">
-          <label>Default Worker AI Provider
-            <select id="set-worker-provider"></select>
-          </label>
-          <label>Model Override (optional)
-            <select id="set-worker-model"></select>
-          </label>
+        <!-- Tab: General -->
+        <div class="tab-panel active" id="stab-general">
+          <div class="form-grid">
+            <div class="row-2">
+              <label>Default Worker AI Provider
+                <select id="set-worker-provider"></select>
+              </label>
+              <label>Model Override (optional)
+                <select id="set-worker-model"></select>
+              </label>
+            </div>
+            <div class="row-2">
+              <label>Manager AI Provider
+                <select id="set-manager-provider"></select>
+              </label>
+              <label>Discovery AI Provider
+                <select id="set-discover-provider"></select>
+              </label>
+            </div>
+            <label>Max Concurrent Workers (across different repos)
+              <input id="set-max-workers" type="number" min="1" max="16" value="3" />
+            </label>
+            <div class="actions-row">
+              <button id="btn-install-autostart" class="btn btn-secondary" type="button">Install Autostart</button>
+            </div>
+          </div>
         </div>
-        <div class="row-2">
-          <label>Manager AI Provider
-            <select id="set-manager-provider"></select>
-          </label>
-          <label>Discovery AI Provider
-            <select id="set-discover-provider"></select>
-          </label>
+
+        <!-- Tab: Tool Permissions -->
+        <div class="tab-panel" id="stab-permissions">
+          <div class="form-grid">
+            <p class="meta-text" style="margin:0;">Global tool permissions apply to every agent of each role. For workers, these are merged with each repo's <strong>Allowed Tools</strong> and any card-level <strong>Extra Allowed Tools</strong>. <code>mcp__kabanx__*</code> is always included.</p>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Worker Global Tools</span>
+                <button type="button" class="btn-link" data-reset-perm="worker">Reset to Default</button>
+              </div>
+              <textarea id="set-perm-worker" rows="2" class="mono"></textarea>
+              <div class="preset-chips" id="set-perm-worker-presets"></div>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Manager Global Tools</span>
+                <button type="button" class="btn-link" data-reset-perm="manager">Reset to Default</button>
+              </div>
+              <textarea id="set-perm-manager" rows="2" class="mono"></textarea>
+              <div class="preset-chips" id="set-perm-manager-presets"></div>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Discovery Global Tools</span>
+                <button type="button" class="btn-link" data-reset-perm="discovery">Reset to Default</button>
+              </div>
+              <textarea id="set-perm-discovery" rows="2" class="mono"></textarea>
+              <div class="preset-chips" id="set-perm-discovery-presets"></div>
+            </div>
+          </div>
         </div>
-        <div class="md-field">
-          <div class="md-field-header"><span>Detected AI CLIs &amp; MCP Registration</span></div>
-          <div id="set-providers-list" class="dir-list"></div>
+
+        <!-- Tab: MCP Servers -->
+        <div class="tab-panel" id="stab-mcp">
+          <div class="form-grid">
+            <div class="md-field-header">
+              <span>Global MCP Servers</span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-mcp-add">+ Add MCP Server</button>
+            </div>
+            <p class="meta-text" style="margin:0;">Changes sync automatically to detected global-config CLIs on Save. The built-in <strong>kabanx</strong> MCP is always enabled for every agent (including interactive terminals) and cannot be disabled.</p>
+            <div id="set-mcp-conflict-warn" class="mcp-warning hidden">
+              Some custom MCP servers have different Worker / Manager / Discovery toggles. Claude Code isolates them per run via <code>--mcp-config</code>, while global-config CLIs (OpenCode, Codex, Gemini) share one config across roles.
+            </div>
+            <div id="set-mcp-list" class="dir-list"></div>
+
+            <!-- Inline Add/Edit MCP Form -->
+            <div id="set-mcp-editor" class="mcp-editor hidden">
+              <div class="md-field-header">
+                <span id="set-mcp-editor-title">Add MCP Server</span>
+                <button type="button" class="btn-link" id="btn-mcp-cancel">Cancel</button>
+              </div>
+              <div class="row-3">
+                <label>ID (slug)
+                  <input id="mcp-ed-id" type="text" placeholder="e.g. context7" />
+                </label>
+                <label>Display Name
+                  <input id="mcp-ed-name" type="text" placeholder="e.g. Context7 Docs" />
+                </label>
+                <label>Transport
+                  <select id="mcp-ed-transport">
+                    <option value="stdio">stdio</option>
+                    <option value="http">http</option>
+                    <option value="sse">sse</option>
+                  </select>
+                </label>
+              </div>
+              <div id="mcp-ed-stdio-fields" class="form-grid" style="gap:8px;">
+                <div class="row-2">
+                  <label>Command
+                    <input id="mcp-ed-cmd" type="text" placeholder="npx" />
+                  </label>
+                  <label>Args (space-separated)
+                    <input id="mcp-ed-args" type="text" placeholder="-y @upstash/context7-mcp" />
+                  </label>
+                </div>
+                <label>Environment Variables (KEY=VALUE, one per line)
+                  <textarea id="mcp-ed-env" rows="2" class="mono" placeholder="API_KEY=..."></textarea>
+                </label>
+              </div>
+              <div id="mcp-ed-http-fields" class="form-grid hidden" style="gap:8px;">
+                <label>URL
+                  <input id="mcp-ed-url" type="text" placeholder="https://example.com/mcp" />
+                </label>
+                <label>Headers (Header-Name: value, one per line)
+                  <textarea id="mcp-ed-headers" rows="2" class="mono" placeholder="Authorization: Bearer ..."></textarea>
+                </label>
+              </div>
+              <div class="actions-row" style="justify-content:space-between; flex-wrap:wrap;">
+                <div class="actions-row">
+                  <label class="checkbox-label"><input type="checkbox" id="mcp-ed-worker" checked /> Worker</label>
+                  <label class="checkbox-label"><input type="checkbox" id="mcp-ed-manager" /> Manager</label>
+                  <label class="checkbox-label"><input type="checkbox" id="mcp-ed-discovery" /> Discovery</label>
+                </div>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-mcp-apply">Apply Server</button>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header"><span>AI CLI MCP Configuration Strategy</span></div>
+              <div id="set-mcp-cli-list" class="dir-list"></div>
+            </div>
+          </div>
         </div>
-        <label>Max Concurrent Workers (across different repos)
-          <input id="set-max-workers" type="number" min="1" max="16" value="3" />
-        </label>
-        <div id="diag-info" class="diag-box"></div>
-        <div class="actions-row">
-          <button id="btn-save-settings" class="btn btn-primary">Save</button>
-          <button id="btn-install-autostart" class="btn btn-secondary">Install Autostart</button>
-          <button class="btn btn-secondary" data-close="settings-modal">Close</button>
+
+        <!-- Tab: Prompts -->
+        <div class="tab-panel" id="stab-prompts">
+          <div class="form-grid">
+            <p class="meta-text" style="margin:0;">These instructions are <strong>appended</strong> to kabanx's built-in core context prompt for each role. They never replace task requirements, MCP tool rules, or handoff instructions.</p>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Worker Additional Instructions</span>
+                <button type="button" class="btn-link" data-reset-prompt="worker">Reset to Default</button>
+              </div>
+              <textarea id="set-prompt-worker" rows="4" placeholder="Additional guidance for worker agents..."></textarea>
+              <details class="core-prompt-details">
+                <summary>View built-in core context (always prepended)</summary>
+                <pre id="set-core-worker" class="code-view"></pre>
+              </details>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Manager Additional Instructions</span>
+                <button type="button" class="btn-link" data-reset-prompt="manager">Reset to Default</button>
+              </div>
+              <textarea id="set-prompt-manager" rows="3" placeholder="Additional guidance for the manager agent..."></textarea>
+              <details class="core-prompt-details">
+                <summary>View built-in core context (always prepended)</summary>
+                <pre id="set-core-manager" class="code-view"></pre>
+              </details>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Discovery Additional Instructions</span>
+                <button type="button" class="btn-link" data-reset-prompt="discovery">Reset to Default</button>
+              </div>
+              <textarea id="set-prompt-discovery" rows="3" placeholder="Additional guidance for discovery runs..."></textarea>
+              <details class="core-prompt-details">
+                <summary>View built-in core context (always prepended)</summary>
+                <pre id="set-core-discovery" class="code-view"></pre>
+              </details>
+            </div>
+          </div>
         </div>
+
+        <!-- Tab: Diagnostics -->
+        <div class="tab-panel" id="stab-diagnostics">
+          <div class="form-grid">
+            <div class="md-field">
+              <div class="md-field-header"><span>Detected AI CLIs &amp; MCP Registration</span></div>
+              <div id="set-providers-list" class="dir-list"></div>
+            </div>
+            <div id="diag-info" class="diag-box"></div>
+          </div>
+        </div>
+      </div>
+      <div class="settings-footer actions-row">
+        <button id="btn-save-settings" class="btn btn-primary" type="button">Save All</button>
+        <button class="btn btn-secondary" data-close="settings-modal" type="button">Close</button>
       </div>
     </div>
   </div>

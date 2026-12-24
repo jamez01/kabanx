@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
+	"strings"
 )
 
 const keyDiscoveryConfig = "discovery_config"
@@ -181,4 +184,313 @@ func (s *Store) SaveAIConfig(cfg AIConfig) error {
 		return err
 	}
 	return s.SetSetting(keyAIConfig, string(raw))
+}
+
+// --- Global Tool Permissions ---
+
+const keyGlobalToolPermissions = "global_tool_permissions"
+
+const (
+	RoleWorker    = "worker"
+	RoleManager   = "manager"
+	RoleDiscovery = "discovery"
+)
+
+type RoleToolPermissions struct {
+	Worker    string `json:"worker"`
+	Manager   string `json:"manager"`
+	Discovery string `json:"discovery"`
+}
+
+func DefaultRoleToolPermissions() RoleToolPermissions {
+	return RoleToolPermissions{
+		Worker:    "Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git branch *)",
+		Manager:   "mcp__kabanx__*,Read,Bash(git status *),Bash(git log *)",
+		Discovery: "Read,Grep,Glob,mcp__kabanx__*,Bash(git log *),Bash(git status *),Bash(git branch *),Bash(git remote *)",
+	}
+}
+
+func (s *Store) GetRoleToolPermissions() (RoleToolPermissions, error) {
+	cfg := DefaultRoleToolPermissions()
+	raw, ok, err := s.GetSetting(keyGlobalToolPermissions)
+	if err != nil || !ok {
+		return cfg, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return DefaultRoleToolPermissions(), nil
+	}
+	defs := DefaultRoleToolPermissions()
+	if strings.TrimSpace(cfg.Worker) == "" {
+		cfg.Worker = defs.Worker
+	}
+	if strings.TrimSpace(cfg.Manager) == "" {
+		cfg.Manager = defs.Manager
+	}
+	if strings.TrimSpace(cfg.Discovery) == "" {
+		cfg.Discovery = defs.Discovery
+	}
+	return cfg, nil
+}
+
+func (s *Store) SaveRoleToolPermissions(cfg RoleToolPermissions) error {
+	defs := DefaultRoleToolPermissions()
+	cfg.Worker = strings.TrimSpace(cfg.Worker)
+	if cfg.Worker == "" {
+		cfg.Worker = defs.Worker
+	}
+	cfg.Manager = strings.TrimSpace(cfg.Manager)
+	if cfg.Manager == "" {
+		cfg.Manager = defs.Manager
+	}
+	cfg.Discovery = strings.TrimSpace(cfg.Discovery)
+	if cfg.Discovery == "" {
+		cfg.Discovery = defs.Discovery
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(keyGlobalToolPermissions, string(raw))
+}
+
+// --- Global MCP Settings ---
+
+const (
+	keyMCPConfig   = "mcp_config"
+	BuiltinKabanx  = "kabanx"
+	TransportStdio = "stdio"
+	TransportHTTP  = "http"
+	TransportSSE   = "sse"
+)
+
+var validMCPIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+type MCPServerConfig struct {
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Transport        string            `json:"transport"` // "stdio" | "http" | "sse"
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	URL              string            `json:"url,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	Builtin          bool              `json:"builtin,omitempty"`
+	EnabledWorker    bool              `json:"enabled_worker"`
+	EnabledManager   bool              `json:"enabled_manager"`
+	EnabledDiscovery bool              `json:"enabled_discovery"`
+}
+
+type MCPConfig struct {
+	Servers []MCPServerConfig `json:"servers"`
+}
+
+func BuiltinKabanxMCP() MCPServerConfig {
+	return MCPServerConfig{
+		ID:               BuiltinKabanx,
+		Name:             "kabanx (Built-in)",
+		Transport:        TransportStdio,
+		Command:          "(managed automatically)",
+		Args:             []string{},
+		Env:              map[string]string{},
+		Headers:          map[string]string{},
+		Builtin:          true,
+		EnabledWorker:    true,
+		EnabledManager:   true,
+		EnabledDiscovery: true,
+	}
+}
+
+func DefaultMCPConfig() MCPConfig {
+	return MCPConfig{
+		Servers: []MCPServerConfig{BuiltinKabanxMCP()},
+	}
+}
+
+func (c MCPServerConfig) EnabledForRole(role string) bool {
+	if c.Builtin || c.ID == BuiltinKabanx {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case RoleWorker:
+		return c.EnabledWorker
+	case RoleManager:
+		return c.EnabledManager
+	case RoleDiscovery:
+		return c.EnabledDiscovery
+	default:
+		return false
+	}
+}
+
+func (c MCPConfig) EnabledServersForRole(role string) []MCPServerConfig {
+	out := make([]MCPServerConfig, 0, len(c.Servers))
+	for _, srv := range c.Servers {
+		if srv.EnabledForRole(role) {
+			out = append(out, srv)
+		}
+	}
+	return out
+}
+
+func (c MCPConfig) EnabledToolWildcards(role string) []string {
+	var out []string
+	for _, srv := range c.Servers {
+		if srv.EnabledForRole(role) && srv.ID != "" {
+			out = append(out, "mcp__"+srv.ID+"__*")
+		}
+	}
+	return out
+}
+
+// NormalizeAndValidateMCPConfig guarantees kabanx is always present and enabled
+// for every role, and validates all custom MCP server entries.
+func NormalizeAndValidateMCPConfig(cfg MCPConfig) (MCPConfig, error) {
+	seen := make(map[string]bool)
+	out := make([]MCPServerConfig, 0, len(cfg.Servers)+1)
+	out = append(out, BuiltinKabanxMCP())
+	seen[BuiltinKabanx] = true
+
+	for _, srv := range cfg.Servers {
+		id := strings.ToLower(strings.TrimSpace(srv.ID))
+		if id == BuiltinKabanx || srv.Builtin {
+			continue
+		}
+		if id == "" {
+			return MCPConfig{}, errors.New("MCP server ID is required")
+		}
+		if !validMCPIDRe.MatchString(id) {
+			return MCPConfig{}, fmt.Errorf("invalid MCP server ID %q (use lowercase letters, digits, hyphens, underscores)", srv.ID)
+		}
+		if seen[id] {
+			return MCPConfig{}, fmt.Errorf("duplicate MCP server ID %q", id)
+		}
+		seen[id] = true
+
+		srv.ID = id
+		srv.Name = strings.TrimSpace(srv.Name)
+		if srv.Name == "" {
+			srv.Name = id
+		}
+		srv.Builtin = false
+		srv.Transport = strings.ToLower(strings.TrimSpace(srv.Transport))
+		if srv.Transport == "" {
+			srv.Transport = TransportStdio
+		}
+		if srv.Args == nil {
+			srv.Args = []string{}
+		}
+		if srv.Env == nil {
+			srv.Env = map[string]string{}
+		}
+		if srv.Headers == nil {
+			srv.Headers = map[string]string{}
+		}
+
+		switch srv.Transport {
+		case TransportStdio:
+			srv.Command = strings.TrimSpace(srv.Command)
+			if srv.Command == "" {
+				return MCPConfig{}, fmt.Errorf("MCP server %q: command is required for stdio transport", id)
+			}
+			srv.URL = ""
+			srv.Headers = map[string]string{}
+		case TransportHTTP, TransportSSE:
+			srv.URL = strings.TrimSpace(srv.URL)
+			if !strings.HasPrefix(srv.URL, "http://") && !strings.HasPrefix(srv.URL, "https://") {
+				return MCPConfig{}, fmt.Errorf("MCP server %q: valid http:// or https:// URL is required for %s transport", id, srv.Transport)
+			}
+			srv.Command = ""
+			srv.Args = []string{}
+			srv.Env = map[string]string{}
+		default:
+			return MCPConfig{}, fmt.Errorf("MCP server %q: unsupported transport %q", id, srv.Transport)
+		}
+
+		out = append(out, srv)
+	}
+	return MCPConfig{Servers: out}, nil
+}
+
+func (s *Store) GetMCPConfig() (MCPConfig, error) {
+	cfg := DefaultMCPConfig()
+	raw, ok, err := s.GetSetting(keyMCPConfig)
+	if err != nil || !ok {
+		return cfg, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return DefaultMCPConfig(), nil
+	}
+	norm, err := NormalizeAndValidateMCPConfig(cfg)
+	if err != nil {
+		return DefaultMCPConfig(), nil
+	}
+	return norm, nil
+}
+
+func (s *Store) SaveMCPConfig(cfg MCPConfig) error {
+	norm, err := NormalizeAndValidateMCPConfig(cfg)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(keyMCPConfig, string(raw))
+}
+
+// --- Prompt Configurator ---
+
+const keyPromptConfig = "prompt_config"
+
+type PromptConfig struct {
+	Worker    string `json:"worker"`
+	Manager   string `json:"manager"`
+	Discovery string `json:"discovery"`
+}
+
+func DefaultPromptConfig() PromptConfig {
+	return PromptConfig{
+		Worker:    "Keep changes minimal and focused on the task. Run relevant tests or checks before moving the task to review. Leave a concise handoff summary describing files changed, verification performed, and any remaining risks.",
+		Manager:   "Prioritize critical-path and high-priority (P1/P2) tasks first. When breaking down large triage items, create small, independently testable child tasks. Keep concurrency safe (max 1 active task per repository).",
+		Discovery: "Focus on high-signal, verified-incomplete items belonging to the user. Merge duplicate references from GitHub, notes, and local repos into a single card with all source links cited.",
+	}
+}
+
+func (c PromptConfig) ForRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case RoleWorker:
+		return strings.TrimSpace(c.Worker)
+	case RoleManager:
+		return strings.TrimSpace(c.Manager)
+	case RoleDiscovery:
+		return strings.TrimSpace(c.Discovery)
+	default:
+		return ""
+	}
+}
+
+func (s *Store) GetPromptConfig() (PromptConfig, error) {
+	cfg := DefaultPromptConfig()
+	raw, ok, err := s.GetSetting(keyPromptConfig)
+	if err != nil || !ok {
+		return cfg, err
+	}
+	// Preserve intentionally cleared strings once saved.
+	var saved PromptConfig
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
+		return DefaultPromptConfig(), nil
+	}
+	return saved, nil
+}
+
+func (s *Store) SavePromptConfig(cfg PromptConfig) error {
+	cfg.Worker = strings.TrimSpace(cfg.Worker)
+	cfg.Manager = strings.TrimSpace(cfg.Manager)
+	cfg.Discovery = strings.TrimSpace(cfg.Discovery)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(keyPromptConfig, string(raw))
 }

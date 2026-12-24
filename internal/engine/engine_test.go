@@ -221,3 +221,60 @@ func TestWorkerPermissionDenialBlocksInsteadOfGivingUp(t *testing.T) {
 		t.Fatalf("expected project allowed_tools to contain WebFetch, got %s", projAfter.AllowedTools)
 	}
 }
+
+func TestEffectiveToolsAndAppendRolePrompt(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "eff.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer s.Close()
+
+	if err := s.SaveRoleToolPermissions(store.RoleToolPermissions{
+		Worker:    "Read,Bash(git status *)",
+		Manager:   "mcp__kabanx__*,Read",
+		Discovery: "Read,Grep",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveMCPConfig(store.MCPConfig{
+		Servers: []store.MCPServerConfig{
+			store.BuiltinKabanxMCP(),
+			{
+				ID:               "ctx",
+				Transport:        store.TransportStdio,
+				Command:          "npx",
+				Args:             []string{"-y", "ctx"},
+				EnabledWorker:    true,
+				EnabledManager:   false,
+				EnabledDiscovery: true,
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePromptConfig(store.PromptConfig{
+		Worker:    "Always run unit tests.",
+		Manager:   "Prefer P1 first.",
+		Discovery: "Skip stale issues.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := New(s, dbPath, 1, nil)
+	extra := "Bash(go test *)"
+	wTools := eng.EffectiveAllowedTools(store.RoleWorker, "Edit", &extra)
+	for _, want := range []string{"Read", "Bash(git status *)", "Edit", "Bash(go test *)", "mcp__kabanx__*", "mcp__ctx__*"} {
+		if !strings.Contains(wTools, want) {
+			t.Fatalf("expected %q in worker tools %q", want, wTools)
+		}
+	}
+	mTools := eng.EffectiveAllowedTools(store.RoleManager, "", nil)
+	if !strings.Contains(mTools, "mcp__kabanx__*") || strings.Contains(mTools, "mcp__ctx__*") {
+		t.Fatalf("unexpected manager tools: %q", mTools)
+	}
+	p := eng.AppendRolePrompt("CORE PROMPT", store.RoleWorker)
+	if !strings.HasPrefix(p, "CORE PROMPT") || !strings.Contains(p, "Always run unit tests.") {
+		t.Fatalf("unexpected composed prompt: %q", p)
+	}
+}

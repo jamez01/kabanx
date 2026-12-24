@@ -14,6 +14,7 @@ const COLUMNS = [
 const ALWAYS_STAY_COLLAPSED = new Set(['ignored']);
 
 const TOOL_PRESETS = [
+  { label: 'Git Read', value: 'Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git branch *),Bash(git remote *)' },
   { label: 'Git Commit', value: 'Bash(git add *),Bash(git commit *)' },
   { label: 'Go Test', value: 'Bash(go test *),Bash(go vet *)' },
   { label: 'Elixir Mix', value: 'Bash(mix test *),Bash(mix compile *)' },
@@ -1264,13 +1265,15 @@ async function openTaskModal(taskId) {
 }
 
 function switchTab(tabName) {
-  document.querySelectorAll('.modal-tabs .tab').forEach(b => {
+  const modal = document.getElementById('task-modal');
+  if (!modal) return;
+  modal.querySelectorAll('.modal-tabs .tab').forEach(b => {
     b.classList.toggle('active', b.dataset.tab === tabName);
   });
-  document.querySelectorAll('.tab-panel').forEach(p => {
+  modal.querySelectorAll('.tab-panel').forEach(p => {
     p.classList.toggle('active', p.id === `tab-${tabName}`);
   });
-  const modalBox = document.querySelector('#task-modal .modal');
+  const modalBox = modal.querySelector('.modal');
   if (modalBox) {
     modalBox.classList.toggle('diff-wide', tabName === 'diff');
     modalBox.classList.toggle('term-wide', tabName === 'terminal');
@@ -1658,15 +1661,220 @@ async function refreshModelDropdown(providerID, selectedModel = '') {
   }
 }
 
+let settingsState = {
+  activeTab: 'general',
+  mcpServers: [],
+  editingMCPIdx: -1,
+  defaultPerms: { worker: '', manager: '', discovery: '' },
+  defaultPrompts: { worker: '', manager: '', discovery: '' },
+};
+
+function switchSettingsTab(tabName) {
+  settingsState.activeTab = tabName;
+  const modal = document.getElementById('settings-modal');
+  if (!modal) return;
+  modal.querySelectorAll('#settings-tabs .tab').forEach(b => {
+    b.classList.toggle('active', b.dataset.stab === tabName);
+  });
+  modal.querySelectorAll('.tab-panel').forEach(p => {
+    p.classList.toggle('active', p.id === `stab-${tabName}`);
+  });
+}
+
+function updateMCPConflictWarning() {
+  const warn = document.getElementById('set-mcp-conflict-warn');
+  if (!warn) return;
+  const hasConflict = settingsState.mcpServers.some(s => {
+    if (s.builtin || s.id === 'kabanx') return false;
+    return !(s.enabled_worker === s.enabled_manager && s.enabled_manager === s.enabled_discovery);
+  });
+  warn.classList.toggle('hidden', !hasConflict);
+}
+
+function renderMCPList() {
+  const listEl = document.getElementById('set-mcp-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  settingsState.mcpServers.forEach((srv, idx) => {
+    const isBuiltin = !!srv.builtin || srv.id === 'kabanx';
+    const row = document.createElement('div');
+    row.className = 'mcp-row';
+    const sub = isBuiltin
+      ? 'Managed automatically (kabanx mcp --db ...)'
+      : (srv.transport === 'stdio'
+          ? `${srv.command} ${(srv.args || []).join(' ')}`.trim()
+          : srv.url || '');
+    const badge = isBuiltin
+      ? '<span class="strategy-badge per-run">Required</span>'
+      : `<span class="strategy-badge">${esc(srv.transport || 'stdio')}</span>`;
+    const lockedAttr = isBuiltin ? 'disabled checked' : '';
+    const wChecked = isBuiltin || srv.enabled_worker ? 'checked' : '';
+    const mChecked = isBuiltin || srv.enabled_manager ? 'checked' : '';
+    const dChecked = isBuiltin || srv.enabled_discovery ? 'checked' : '';
+    row.innerHTML = `
+      <div class="mcp-row-info">
+        <div class="mcp-row-title"><strong>${esc(srv.name || srv.id)}</strong> <span class="mono meta-text">${esc(srv.id)}</span> ${badge}</div>
+        <div class="mcp-row-sub">${esc(sub)}</div>
+      </div>
+      <div class="mcp-toggles">
+        <label class="mcp-toggle ${isBuiltin ? 'locked' : ''}" title="${isBuiltin ? 'kabanx MCP is always enabled' : 'Enable for Worker agents'}">
+          <input type="checkbox" data-mcp-role="enabled_worker" data-idx="${idx}" ${isBuiltin ? lockedAttr : wChecked} /> Worker
+        </label>
+        <label class="mcp-toggle ${isBuiltin ? 'locked' : ''}" title="${isBuiltin ? 'kabanx MCP is always enabled' : 'Enable for Manager agent'}">
+          <input type="checkbox" data-mcp-role="enabled_manager" data-idx="${idx}" ${isBuiltin ? lockedAttr : mChecked} /> Manager
+        </label>
+        <label class="mcp-toggle ${isBuiltin ? 'locked' : ''}" title="${isBuiltin ? 'kabanx MCP is always enabled' : 'Enable for Discovery agent'}">
+          <input type="checkbox" data-mcp-role="enabled_discovery" data-idx="${idx}" ${isBuiltin ? lockedAttr : dChecked} /> Discovery
+        </label>
+        ${isBuiltin ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-mcp-edit="${idx}">Edit</button><button type="button" class="btn btn-danger btn-sm" data-mcp-del="${idx}">&times;</button>`}
+      </div>
+    `;
+    if (!isBuiltin) {
+      row.querySelectorAll('[data-mcp-role]').forEach(cb => {
+        cb.onchange = () => {
+          settingsState.mcpServers[idx][cb.dataset.mcpRole] = cb.checked;
+          updateMCPConflictWarning();
+        };
+      });
+      const editBtn = row.querySelector('[data-mcp-edit]');
+      if (editBtn) editBtn.onclick = () => openMCPEditor(idx);
+      const delBtn = row.querySelector('[data-mcp-del]');
+      if (delBtn) delBtn.onclick = () => {
+        settingsState.mcpServers.splice(idx, 1);
+        renderMCPList();
+      };
+    }
+    listEl.appendChild(row);
+  });
+  updateMCPConflictWarning();
+}
+
+function toggleMCPEditorTransport() {
+  const tr = document.getElementById('mcp-ed-transport').value;
+  const isStdio = tr === 'stdio';
+  document.getElementById('mcp-ed-stdio-fields').classList.toggle('hidden', !isStdio);
+  document.getElementById('mcp-ed-http-fields').classList.toggle('hidden', isStdio);
+}
+
+function parseKVLines(raw, sep) {
+  const out = {};
+  (raw || '').split('\n').forEach(line => {
+    const t = line.trim();
+    if (!t) return;
+    const i = t.indexOf(sep);
+    if (i <= 0) return;
+    out[t.slice(0, i).trim()] = t.slice(i + 1).trim();
+  });
+  return out;
+}
+
+function formatKVLines(obj, sep) {
+  return Object.entries(obj || {}).map(([k, v]) => `${k}${sep}${v}`).join('\n');
+}
+
+function openMCPEditor(idx) {
+  settingsState.editingMCPIdx = idx;
+  const editor = document.getElementById('set-mcp-editor');
+  const isEdit = idx >= 0 && settingsState.mcpServers[idx];
+  const srv = isEdit ? settingsState.mcpServers[idx] : {
+    id: '', name: '', transport: 'stdio', command: '', args: [], env: {}, url: '', headers: {},
+    enabled_worker: true, enabled_manager: false, enabled_discovery: false,
+  };
+  document.getElementById('set-mcp-editor-title').textContent = isEdit ? `Edit MCP Server: ${srv.id}` : 'Add MCP Server';
+  document.getElementById('mcp-ed-id').value = srv.id || '';
+  document.getElementById('mcp-ed-id').disabled = isEdit;
+  document.getElementById('mcp-ed-name').value = srv.name || '';
+  document.getElementById('mcp-ed-transport').value = srv.transport || 'stdio';
+  document.getElementById('mcp-ed-cmd').value = srv.command || '';
+  document.getElementById('mcp-ed-args').value = (srv.args || []).join(' ');
+  document.getElementById('mcp-ed-env').value = formatKVLines(srv.env, '=');
+  document.getElementById('mcp-ed-url').value = srv.url || '';
+  document.getElementById('mcp-ed-headers').value = formatKVLines(srv.headers, ': ');
+  document.getElementById('mcp-ed-worker').checked = !!srv.enabled_worker;
+  document.getElementById('mcp-ed-manager').checked = !!srv.enabled_manager;
+  document.getElementById('mcp-ed-discovery').checked = !!srv.enabled_discovery;
+  toggleMCPEditorTransport();
+  editor.classList.remove('hidden');
+}
+
+function applyMCPEditor() {
+  const id = document.getElementById('mcp-ed-id').value.trim().toLowerCase();
+  const name = document.getElementById('mcp-ed-name').value.trim() || id;
+  const transport = document.getElementById('mcp-ed-transport').value;
+  if (!id || !/^[a-z0-9][a-z0-9_-]*$/.test(id)) {
+    toast('MCP ID must use lowercase letters, digits, hyphens, or underscores', 'error');
+    return;
+  }
+  if (id === 'kabanx') {
+    toast('kabanx is a built-in server and cannot be overridden', 'error');
+    return;
+  }
+  const srv = {
+    id,
+    name,
+    transport,
+    command: '',
+    args: [],
+    env: {},
+    url: '',
+    headers: {},
+    builtin: false,
+    enabled_worker: document.getElementById('mcp-ed-worker').checked,
+    enabled_manager: document.getElementById('mcp-ed-manager').checked,
+    enabled_discovery: document.getElementById('mcp-ed-discovery').checked,
+  };
+  if (transport === 'stdio') {
+    srv.command = document.getElementById('mcp-ed-cmd').value.trim();
+    if (!srv.command) {
+      toast('Command is required for stdio MCP servers', 'error');
+      return;
+    }
+    const rawArgs = document.getElementById('mcp-ed-args').value.trim();
+    srv.args = rawArgs ? rawArgs.split(/\s+/) : [];
+    srv.env = parseKVLines(document.getElementById('mcp-ed-env').value, '=');
+  } else {
+    srv.url = document.getElementById('mcp-ed-url').value.trim();
+    if (!/^https?:\/\//.test(srv.url)) {
+      toast('Valid http:// or https:// URL is required', 'error');
+      return;
+    }
+    srv.headers = parseKVLines(document.getElementById('mcp-ed-headers').value, ':');
+  }
+  if (settingsState.editingMCPIdx >= 0) {
+    settingsState.mcpServers[settingsState.editingMCPIdx] = srv;
+  } else {
+    if (settingsState.mcpServers.some(s => s.id === id)) {
+      toast(`MCP server "${id}" already exists`, 'error');
+      return;
+    }
+    settingsState.mcpServers.push(srv);
+  }
+  document.getElementById('set-mcp-editor').classList.add('hidden');
+  renderMCPList();
+}
+
 async function openSettingsModal() {
   try {
-    const [diag, providers, aiCfg] = await Promise.all([
+    const [diag, providers, aiCfg, perms, defPerms, mcpCfg, prompts, defPrompts, coreW, coreM, coreD] = await Promise.all([
       api().GetDiagnostics(),
       api().ListAIProviders(),
       api().GetAIConfig(),
+      api().GetRoleToolPermissions(),
+      api().GetDefaultRoleToolPermissions(),
+      api().GetMCPConfig(),
+      api().GetPromptConfig(),
+      api().GetDefaultPromptConfig(),
+      api().GetCorePromptPreview('worker'),
+      api().GetCorePromptPreview('manager'),
+      api().GetCorePromptPreview('discovery'),
     ]);
-    document.getElementById('set-max-workers').value = diag.max_workers || 3;
 
+    settingsState.defaultPerms = defPerms || { worker: '', manager: '', discovery: '' };
+    settingsState.defaultPrompts = defPrompts || { worker: '', manager: '', discovery: '' };
+    settingsState.mcpServers = (mcpCfg && Array.isArray(mcpCfg.servers) ? mcpCfg.servers : []).map(s => ({ ...s }));
+
+    // General
+    document.getElementById('set-max-workers').value = diag.max_workers || 3;
     const optsHtml = (includeSame) =>
       (includeSame ? '<option value="">Same as Worker</option>' : '') +
       (providers || []).map(p => `<option value="${esc(p.id)}" ${p.found ? '' : 'disabled'}>${esc(p.name)}${p.found ? '' : ' (not installed)'}</option>`).join('');
@@ -1678,9 +1886,40 @@ async function openSettingsModal() {
     document.getElementById('set-manager-provider').value = aiCfg.manager_provider || '';
     document.getElementById('set-discover-provider').innerHTML = optsHtml(true);
     document.getElementById('set-discover-provider').value = aiCfg.discover_provider || '';
-
     await refreshModelDropdown(workerSel.value, aiCfg.worker_model || '');
 
+    // Tool Permissions
+    document.getElementById('set-perm-worker').value = perms.worker || '';
+    document.getElementById('set-perm-manager').value = perms.manager || '';
+    document.getElementById('set-perm-discovery').value = perms.discovery || '';
+    renderToolPresets('set-perm-worker-presets', 'set-perm-worker');
+    renderToolPresets('set-perm-manager-presets', 'set-perm-manager');
+    renderToolPresets('set-perm-discovery-presets', 'set-perm-discovery');
+
+    // MCP Servers
+    document.getElementById('set-mcp-editor').classList.add('hidden');
+    renderMCPList();
+    const cliList = document.getElementById('set-mcp-cli-list');
+    cliList.innerHTML = '';
+    for (const p of (providers || [])) {
+      const row = document.createElement('div');
+      row.className = 'dir-item';
+      const stratClass = p.mcp_strategy === 'per-run-flag' ? 'per-run' : 'global';
+      const stratLabel = p.mcp_strategy === 'per-run-flag' ? 'Per-run flag' : (p.mcp_strategy === 'cli-reg' ? 'CLI reg' : 'Global file');
+      const statusText = p.found ? `<span style="color:var(--green);font-weight:600;">Found</span>` : `<span class="meta-text">Not installed</span>`;
+      row.innerHTML = `<div style="min-width:0;"><strong>${esc(p.name)}</strong> · ${statusText} <span class="strategy-badge ${stratClass}">${esc(stratLabel)}</span><div class="mcp-row-sub">${esc(p.mcp_config_path || '')} — ${esc(p.mcp_note || '')}</div></div>`;
+      cliList.appendChild(row);
+    }
+
+    // Prompts (single textarea per role)
+    document.getElementById('set-prompt-worker').value = prompts.worker ?? '';
+    document.getElementById('set-prompt-manager').value = prompts.manager ?? '';
+    document.getElementById('set-prompt-discovery').value = prompts.discovery ?? '';
+    document.getElementById('set-core-worker').textContent = coreW || '';
+    document.getElementById('set-core-manager').textContent = coreM || '';
+    document.getElementById('set-core-discovery').textContent = coreD || '';
+
+    // Diagnostics
     const listEl = document.getElementById('set-providers-list');
     listEl.innerHTML = '';
     for (const p of (providers || [])) {
@@ -1716,6 +1955,7 @@ async function openSettingsModal() {
       <div><strong>Lock:</strong> ${esc(diag.lock_path)}</div>
       <div><strong>Executable:</strong> ${esc(diag.exe_path)}</div>
     `;
+    switchSettingsTab(settingsState.activeTab || 'general');
     document.getElementById('settings-modal').classList.remove('hidden');
   } catch (err) {
     toast(`Diagnostics error: ${err}`, 'error');
@@ -1998,9 +2238,12 @@ function bindEvents() {
     }
   });
 
-  // Tabs
-  document.querySelectorAll('.modal-tabs .tab').forEach(btn => {
+  // Tabs (scoped per modal so task modal and settings modal don't collide)
+  document.querySelectorAll('#task-modal .modal-tabs .tab').forEach(btn => {
     btn.onclick = () => switchTab(btn.dataset.tab);
+  });
+  document.querySelectorAll('#settings-tabs .tab').forEach(btn => {
+    btn.onclick = () => switchSettingsTab(btn.dataset.stab);
   });
 
   // Search & quick filters
@@ -2361,6 +2604,24 @@ function bindEvents() {
   });
 
   // Settings
+  document.getElementById('btn-mcp-add').onclick = () => openMCPEditor(-1);
+  document.getElementById('btn-mcp-cancel').onclick = () => document.getElementById('set-mcp-editor').classList.add('hidden');
+  document.getElementById('btn-mcp-apply').onclick = applyMCPEditor;
+  document.getElementById('mcp-ed-transport').addEventListener('change', toggleMCPEditorTransport);
+  document.querySelectorAll('[data-reset-perm]').forEach(btn => {
+    btn.onclick = () => {
+      const role = btn.dataset.resetPerm;
+      const el = document.getElementById(`set-perm-${role}`);
+      if (el) el.value = settingsState.defaultPerms[role] || '';
+    };
+  });
+  document.querySelectorAll('[data-reset-prompt]').forEach(btn => {
+    btn.onclick = () => {
+      const role = btn.dataset.resetPrompt;
+      const el = document.getElementById(`set-prompt-${role}`);
+      if (el) el.value = settingsState.defaultPrompts[role] || '';
+    };
+  });
   document.getElementById('btn-save-settings').onclick = async () => {
     const n = parseInt(document.getElementById('set-max-workers').value, 10) || 3;
     try {
@@ -2371,8 +2632,29 @@ function bindEvents() {
         manager_provider: document.getElementById('set-manager-provider').value,
         discover_provider: document.getElementById('set-discover-provider').value,
       });
+      await api().SaveRoleToolPermissions({
+        worker: document.getElementById('set-perm-worker').value.trim(),
+        manager: document.getElementById('set-perm-manager').value.trim(),
+        discovery: document.getElementById('set-perm-discovery').value.trim(),
+      });
+      await api().SavePromptConfig({
+        worker: document.getElementById('set-prompt-worker').value,
+        manager: document.getElementById('set-prompt-manager').value,
+        discovery: document.getElementById('set-prompt-discovery').value,
+      });
+      const syncResults = await api().SaveMCPConfig({
+        servers: settingsState.mcpServers,
+      });
+      const synced = (syncResults || []).filter(r => r.synced).map(r => r.name);
+      const errs = (syncResults || []).filter(r => r.error).map(r => `${r.name}: ${r.error}`);
       document.getElementById('settings-modal').classList.add('hidden');
-      toast('Settings saved', 'ok');
+      if (errs.length > 0) {
+        toast(`Settings saved, MCP sync issues: ${errs.join('; ')}`, 'error');
+      } else if (synced.length > 0) {
+        toast(`Settings saved (MCP synced: ${synced.join(', ')})`, 'ok');
+      } else {
+        toast('Settings saved', 'ok');
+      }
       refresh();
     } catch (err) {
       toast(`Save settings failed: ${err}`, 'error');

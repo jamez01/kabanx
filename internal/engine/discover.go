@@ -393,7 +393,7 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 		return
 	}
 
-	cfgPath, cleanup, err := e.writeMCPConfig()
+	cfgPath, cleanup, err := e.writeMCPConfigForRole(store.RoleDiscovery)
 	if err != nil {
 		writeLog("ERROR: mcp config failed: %v", err)
 		finish("Discovery failed", err.Error())
@@ -417,12 +417,14 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 				time.Unix(syncState.LastWatermarkAt, 0).UTC().Format(time.RFC3339))
 		}
 	}
+	prompt = e.AppendRolePrompt(prompt, store.RoleDiscovery)
 	writeLog("--- PROMPT ---\n%s\n--- END PROMPT ---", prompt)
 
-	allowedTools := "Read,Grep,Glob,mcp__kabanx__*,Bash(git log *),Bash(git status *),Bash(git branch *),Bash(git remote *)"
+	allowedTools := e.EffectiveAllowedTools(store.RoleDiscovery, "", nil)
 	maxTurns := 40
 	if mode == "github" {
-		allowedTools = "mcp__kabanx__*"
+		mcpCfg, _ := e.store.GetMCPConfig()
+		allowedTools = mergeToolLists("mcp__kabanx__*", strings.Join(mcpCfg.EnabledToolWildcards(store.RoleDiscovery), ","))
 		maxTurns = 12
 	}
 	var addDirs []string

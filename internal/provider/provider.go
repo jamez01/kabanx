@@ -29,6 +29,9 @@ type ProviderInfo struct {
 	Found           bool   `json:"found"`
 	SupportsMCPFlag bool   `json:"supports_mcp_flag"`
 	SupportsMCPReg  bool   `json:"supports_mcp_reg"`
+	MCPConfigPath   string `json:"mcp_config_path"`
+	MCPStrategy     string `json:"mcp_strategy"` // "per-run-flag" | "global-file" | "cli-reg"
+	MCPNote         string `json:"mcp_note"`
 	Description     string `json:"description"`
 }
 
@@ -141,6 +144,8 @@ func DetectAll() []ProviderInfo {
 		p := findBinary(def.Binary)
 		def.Path = p
 		def.Found = p != ""
+		def.MCPConfigPath = MCPConfigPath(def.ID)
+		def.MCPStrategy, def.MCPNote = MCPCapabilityNote(def.ID)
 		out[i] = def
 	}
 	return out
