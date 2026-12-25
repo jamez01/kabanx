@@ -534,7 +534,7 @@ func ExtractPermissionDenials(providerID, stdout, stderr string) []PermissionDen
 		"lacks permission",
 		"--allowedtools",
 	}
-	sources := []string{ExtractResultText(providerID, stdout), stderr}
+	sources := []string{StripANSI(ExtractResultText(providerID, stdout)), StripANSI(stderr)}
 	for _, src := range sources {
 		for _, line := range strings.Split(src, "\n") {
 			t := strings.TrimSpace(line)
