@@ -85,6 +85,25 @@ func TestExtractPermissionDenials(t *testing.T) {
 	if len(none) != 0 {
 		t.Fatalf("expected no denials, got %+v", none)
 	}
+
+	// ANSI-wrapped PTY output (e.g. interactive Claude Code) should yield clean text without escapes.
+	ptyOut := "\x1b7\x1b[r\x1b8\x1b[?25h\x1b]0;Claude Code\x07\x1b[38;2;215;119;87mClaude\x1b[0m\rThis command requires approval.\r\n"
+	ptyDenials := ExtractPermissionDenials(IDClaude, ptyOut, "")
+	if len(ptyDenials) != 1 {
+		t.Fatalf("expected 1 PTY fallback denial, got %+v", ptyDenials)
+	}
+	if ptyDenials[0].Detail != "This command requires approval." {
+		t.Fatalf("expected clean denial detail, got %q", ptyDenials[0].Detail)
+	}
+}
+
+func TestStripANSI(t *testing.T) {
+	raw := "\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?2004h\x1b[<u\x1b[>5u\x1b[>4;2m\x1b]0;Claude Code\x07\x1b]9;4;0;\x07\x1b[?1049h\x1b[2J\x1b[H\x1b]8;;\x07\x1b[38;2;215;119;87m▐\x1b[48;2;0;0;0mHello\x1b[12G\x1b[0;1m World\r\nLine 2\rOverwritten"
+	got := StripANSI(raw)
+	want := "▐Hello World\nLine 2\nOverwritten"
+	if got != want {
+		t.Fatalf("StripANSI mismatch:\n got: %q\nwant: %q", got, want)
+	}
 }
 
 func TestEffortArgsAndNormalize(t *testing.T) {

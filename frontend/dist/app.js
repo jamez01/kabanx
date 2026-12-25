@@ -272,10 +272,10 @@ function renderEventCard(ev) {
       ${ev.task_id ? `<a class="mono rel-link" data-open-task="${esc(ev.task_id)}">${esc(ev.task_id)}</a>` : ''}
       <span class="event-time">${fmtTime(ev.created_at)}</span>
     </div>
-    <div class="event-summary">${esc(text)}</div>
+    <div class="event-summary">${esc(stripAnsi(text))}</div>
     <details class="event-raw-details">
       <summary>Raw payload</summary>
-      <pre>${esc(ev.payload_json)}</pre>
+      <pre>${esc(stripAnsi(ev.payload_json))}</pre>
     </details>
   `;
   const link = el.querySelector('[data-open-task]');
@@ -951,8 +951,9 @@ function renderBoard() {
       card.className = `card status-${t.status}`;
       card.draggable = true;
       card.dataset.taskId = t.id;
+      const isPerm = isPermissionBlocked(t);
       const blockedHtml = t.status === 'blocked' && t.blocked_reason
-        ? `<div class="card-blocked-note${t.requested_tools ? ' is-perm' : ''}">${t.requested_tools ? '<strong>Permission needed:</strong> ' : ''}${esc(t.blocked_reason)}</div>`
+        ? `<div class="card-blocked-note${isPerm ? ' is-perm' : ''}">${isPerm ? '<strong>Permission needed:</strong> ' : ''}${esc(stripAnsi(t.blocked_reason))}</div>`
         : '';
       const parentTitle = t.parent_id && byId[t.parent_id] ? byId[t.parent_id].title : '';
       const parentHtml = t.parent_id
@@ -1079,6 +1080,26 @@ function isTaskModalOpen() {
   return !!(state.currentTaskId && modal && !modal.classList.contains('hidden'));
 }
 
+function stripAnsi(s) {
+  if (!s) return '';
+  return String(s)
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b[P_^X][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[()*+./-][0-9A-Za-z]/g, '')
+    .replace(/\x1b[@-Z\\-_78=>cDMEHMNZ]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+}
+
+function isPermissionBlocked(t) {
+  if (!t || t.status !== 'blocked') return false;
+  if (t.requested_tools && t.requested_tools.trim()) return true;
+  const reason = stripAnsi(t.blocked_reason || '').toLowerCase();
+  return reason.startsWith('permission needed') || reason.includes('approve the requested tool permission');
+}
+
 function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   state.currentTaskStatus = t.status;
   document.getElementById('td-status-badge').textContent = t.status;
@@ -1095,7 +1116,7 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   const permInput = document.getElementById('td-perm-input');
   if (t.status === 'blocked') {
     banner.classList.remove('hidden');
-    const hasPerm = !!(t.requested_tools && t.requested_tools.trim());
+    const hasPerm = isPermissionBlocked(t);
     banner.classList.toggle('is-perm', hasPerm);
     bannerTitle.textContent = hasPerm
       ? 'Permission Requested — Approval Needed'
@@ -1103,13 +1124,13 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
     if (hasPerm) {
       permBox.classList.remove('hidden');
       if (resetReply || document.activeElement !== permInput) {
-        permInput.value = t.requested_tools;
+        permInput.value = t.requested_tools || '';
       }
     } else {
       permBox.classList.add('hidden');
       permInput.value = '';
     }
-    document.getElementById('td-blocked-reason').innerHTML = renderMarkdown(t.blocked_reason || 'Waiting for user input.');
+    document.getElementById('td-blocked-reason').innerHTML = renderMarkdown(stripAnsi(t.blocked_reason || 'Waiting for user input.'));
     if (resetReply) {
       document.getElementById('td-reply-input').value = '';
     }
@@ -1158,7 +1179,7 @@ async function syncOpenTaskModal() {
         mEl.className = `msg-item ${m.author}`;
         mEl.innerHTML = `
           <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTime(m.created_at)}</div>
-          <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(m.body)}</div>
+          <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
         `;
         msgList.appendChild(mEl);
       }
@@ -1315,7 +1336,7 @@ async function openTaskModal(taskId) {
       mEl.className = `msg-item ${m.author}`;
       mEl.innerHTML = `
         <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTime(m.created_at)}</div>
-        <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(m.body)}</div>
+        <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
       `;
       msgList.appendChild(mEl);
     }
@@ -1399,7 +1420,7 @@ async function loadLog(taskId) {
   view.textContent = 'Loading log...';
   try {
     const log = await api().GetTaskLog(taskId);
-    view.textContent = log || 'No worker log recorded for this task yet.';
+    view.textContent = stripAnsi(log) || 'No worker log recorded for this task yet.';
   } catch (err) {
     view.textContent = `Log error: ${err}`;
   }
@@ -2337,6 +2358,28 @@ async function approveTaskPermissions(scope) {
   }
 }
 
+async function denyTaskPermissions() {
+  if (!state.currentTaskId) return;
+  const tools = document.getElementById('td-perm-input').value.trim();
+  const extra = document.getElementById('td-reply-input').value.trim();
+  let msg = tools
+    ? `Permission denied for: ${tools}. Do not use these tool(s).`
+    : 'Permission request denied. Do not use the requested tool(s).';
+  if (extra) {
+    msg += ` ${extra}`;
+  } else {
+    msg += ' Proceed with an alternative approach if possible, or block with a specific question.';
+  }
+  try {
+    await api().ReplyToBlockedTask(state.currentTaskId, msg);
+    toast('Permission denied — task resumed with guidance', 'ok');
+    await openTaskModal(state.currentTaskId);
+    refresh();
+  } catch (err) {
+    toast(`Deny permission failed: ${err}`, 'error');
+  }
+}
+
 async function sendBlockedReply() {
   const input = document.getElementById('td-reply-input');
   const reply = input.value.trim();
@@ -2694,6 +2737,7 @@ function bindEvents() {
   wireEnterToSend(document.getElementById('td-reply-input'), sendBlockedReply);
   document.getElementById('btn-approve-perm-task').onclick = () => approveTaskPermissions('task');
   document.getElementById('btn-approve-perm-project').onclick = () => approveTaskPermissions('project');
+  document.getElementById('btn-deny-perm').onclick = () => denyTaskPermissions();
   wireEnterToSend(document.getElementById('td-msg-input'), sendThreadMessage);
 
   // Diff & Merge
