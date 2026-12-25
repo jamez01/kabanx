@@ -73,11 +73,13 @@ func TestOrphanRecoveryAndCancelWorker(t *testing.T) {
 	}
 
 	// Test streaming log + CancelTaskWorker with a fake claude script
-	fakeClaude := filepath.Join(t.TempDir(), "fake-claude.sh")
+	fakeDir := t.TempDir()
+	fakeClaude := filepath.Join(fakeDir, "claude")
 	script := "#!/bin/sh\necho 'streaming line 1'\necho 'stderr note' >&2\nsleep 30\n"
 	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	logsDir := t.TempDir()
 	eng := New(s, dbPath, 2, nil)
@@ -162,11 +164,13 @@ func TestWorkerPermissionDenialBlocksInsteadOfGivingUp(t *testing.T) {
 		t.Fatalf("ClaimTask: %v %v", claimed, err)
 	}
 
-	fakeClaude := filepath.Join(t.TempDir(), "fake-claude-perm.sh")
+	fakeDir := t.TempDir()
+	fakeClaude := filepath.Join(fakeDir, "claude")
 	script := "#!/bin/sh\nprintf '%s\\n' '{\"result\":\"permission denied\",\"permission_denials\":[{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 12\"}}]}'\n"
 	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	eng := New(s, dbPath, 1, nil)
 	eng.logsDir = t.TempDir()
