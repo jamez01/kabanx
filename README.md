@@ -46,6 +46,19 @@ make build-windows  # Windows amd64 (requires Wails CLI)
 ./kabanx
 ```
 
+### Prebuilt Releases & macOS Gatekeeper
+
+Prebuilt archives for Linux (`amd64`), macOS (`universal`), and Windows (`amd64`) are published on the [GitHub Releases](https://github.com/jamez01/kabanx/releases) page with SHA-256 checksums.
+
+The macOS `.app` bundle is **ad-hoc signed** (not notarized with a paid Apple Developer account). On first launch, macOS Gatekeeper may show a warning:
+
+- **Option 1:** Right-click `kabanx.app` → **Open** → **Open**.
+- **Option 2:** Remove the quarantine attribute in Terminal:
+
+  ```bash
+  xattr -cr /Applications/kabanx.app
+  ```
+
 ### CLI Usage
 
 ```bash
