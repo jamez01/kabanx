@@ -137,7 +137,7 @@ jobs:
 
       - name: Install Wails CLI
         if: matrix.os != 'linux'
-        run: go install "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}"
+        run: go install "github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}"
 
       - name: Build Linux binary
         if: matrix.os == 'linux'
