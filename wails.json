@@ -12,7 +12,7 @@
   },
   "info": {
     "productName": "kabanx",
-    "productVersion": "0.1.0",
+    "productVersion": "0.1.1",
     "comments": "Cross-platform multi-repo AI work manager and Kanban board for AI coding agents"
   }
 }
