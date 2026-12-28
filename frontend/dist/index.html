@@ -50,6 +50,16 @@
       </div>
     </nav>
 
+    <div id="bulk-bar" class="bulk-bar hidden">
+      <span id="bulk-count">0 selected</span>
+      <div class="actions-row">
+        <button id="btn-bulk-ready" class="btn btn-primary btn-sm" type="button">Move to Ready</button>
+        <button id="btn-bulk-ignore" class="btn btn-secondary btn-sm" type="button">Ignore</button>
+        <button id="btn-bulk-delete" class="btn btn-danger btn-sm" type="button">Delete</button>
+        <button id="btn-bulk-clear" class="btn btn-secondary btn-sm" type="button">Clear</button>
+      </div>
+    </div>
+
     <main class="workspace">
       <section class="board" id="board"></section>
 
@@ -204,6 +214,7 @@
             <div class="actions-row">
               <button id="btn-diff-mode" class="btn btn-secondary btn-sm">Unified View</button>
               <button id="btn-refresh-diff" class="btn btn-secondary btn-sm">Refresh Diff</button>
+              <button id="btn-run-checks" class="btn btn-secondary btn-sm" title="Run repository verify command">Run Checks</button>
               <button id="btn-push-pr" class="btn btn-primary btn-sm">Push &amp; Create/Update PR</button>
               <select id="td-merge-strategy" class="repo-select" title="Local merge strategy" style="height:28px;font-size:12px;">
                 <option value="merge">Merge (--no-ff)</option>
@@ -276,6 +287,11 @@
         <label>Project
           <select id="ct-project"></select>
         </label>
+        <label>Template (optional)
+          <select id="ct-template">
+            <option value="">None</option>
+          </select>
+        </label>
         <label>Title
           <input id="ct-title" type="text" placeholder="Implement feature X..." />
         </label>
@@ -335,6 +351,9 @@
         <label>Allowed Tools (for Claude Code workers)
           <textarea id="rp-tools" rows="2">Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git diff *),Bash(git status *)</textarea>
           <div class="preset-chips" id="rp-tool-presets"></div>
+        </label>
+        <label>Pre-Review Verify Command (optional, e.g. <code>go test ./...</code>)
+          <input id="rp-verify-cmd" type="text" placeholder="go test ./..." class="mono" />
         </label>
         <label class="checkbox-label">
           <input id="rp-active" type="checkbox" checked />

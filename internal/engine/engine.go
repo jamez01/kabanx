@@ -949,6 +949,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	}
 
 	var runErr error
+	workerStart := time.Now()
 	if tm != nil && runBin != "" {
 		args := provider.BuildInteractiveArgs(workerProvID, provider.RunSpec{
 			Prompt:       prompt,
@@ -1011,6 +1012,15 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		runErr = cmd.Run()
 	}
 	e.emit("worker:log")
+
+	durationSec := int(time.Since(workerStart).Seconds())
+	if durationSec < 0 {
+		durationSec = 0
+	}
+	usage := provider.ExtractUsage(workerProvID, stdoutBuf.String())
+	if usage.TotalTokens > 0 || usage.CostUSD > 0 || durationSec > 0 {
+		_ = e.store.RecordTaskUsage(task.ID, usage.TotalTokens, usage.CostUSD, durationSec)
+	}
 
 	wasCancelled := ctx.Err() == context.Canceled && parentCtx.Err() == nil
 	if wasCancelled {

@@ -350,3 +350,56 @@ func TestResetTaskAttempts(t *testing.T) {
 		t.Fatalf("expected attempts=0 after reset, got %v (err=%v)", reset, err)
 	}
 }
+
+func TestDependenciesPromotionAndCycleCheck(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "deps.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.CreateProject(CreateProjectInput{Name: "Proj", RepoPath: "/tmp/deps"}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := s.CreateTask(CreateTaskInput{ProjectSlug: "proj", Title: "Dep A", Status: StatusReady})
+	b, _ := s.CreateTask(CreateTaskInput{ProjectSlug: "proj", Title: "Dep B", Status: StatusReady})
+	c, _ := s.CreateTask(CreateTaskInput{ProjectSlug: "proj", Title: "Child C", Status: StatusTodo})
+
+	if err := s.AddTaskDependency(c.ID, a.ID); err != nil {
+		t.Fatalf("AddTaskDependency c->a: %v", err)
+	}
+	if err := s.AddTaskDependency(c.ID, b.ID); err != nil {
+		t.Fatalf("AddTaskDependency c->b: %v", err)
+	}
+	if err := s.AddTaskDependency(a.ID, c.ID); err == nil {
+		t.Fatalf("expected cycle error for a->c")
+	}
+
+	done := StatusDone
+	if _, promoted, err := s.UpdateTask(a.ID, UpdateTaskInput{Status: &done}); err != nil {
+		t.Fatal(err)
+	} else if len(promoted) != 0 {
+		t.Fatalf("expected c to remain todo while b is open, got promoted=%v", promoted)
+	}
+
+	if _, promoted, err := s.UpdateTask(b.ID, UpdateTaskInput{Status: &done}); err != nil {
+		t.Fatal(err)
+	} else if len(promoted) != 1 || promoted[0] != c.ID {
+		t.Fatalf("expected c promoted after both deps done, got promoted=%v", promoted)
+	}
+
+	if err := s.RecordTaskUsage(c.ID, 1200, 0.03, 45); err != nil {
+		t.Fatalf("RecordTaskUsage: %v", err)
+	}
+	gotC, err := s.GetTask(c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotC.TotalTokens == nil || *gotC.TotalTokens != 1200 || gotC.CostUSD == nil || *gotC.CostUSD != 0.03 || gotC.DurationSec == nil || *gotC.DurationSec != 45 {
+		t.Fatalf("unexpected usage fields on task: %+v", gotC)
+	}
+
+	tpls, err := s.GetTaskTemplates()
+	if err != nil || len(tpls) != 3 {
+		t.Fatalf("expected 3 default templates, got %d (err=%v)", len(tpls), err)
+	}
+}

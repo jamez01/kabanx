@@ -55,6 +55,8 @@ const state = {
   currentTaskStatus: null,
   currentTaskTitle: '',
   editingRepoSlug: null,
+  selectedTasks: new Set(),
+  templates: [],
   collapsedCols: new Set(['ignored']),
   expandedEmptyCols: new Set(),
   prevColCounts: {},
@@ -576,7 +578,10 @@ function renderBoard() {
         : '';
       card.innerHTML = `
         <div class="card-top">
-          <span class="project-badge">${esc(t.project_slug)}</span>
+          <div style="display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" class="card-select-cb" data-select-task="${esc(t.id)}" ${state.selectedTasks.has(t.id) ? 'checked' : ''} title="Select for bulk action" />
+            <span class="project-badge">${esc(t.project_slug)}</span>
+          </div>
           <span class="prio-badge prio-${t.priority}">P${t.priority}</span>
         </div>
         <div class="card-title">${esc(t.title)}</div>
@@ -590,6 +595,14 @@ function renderBoard() {
           <span>${t.attempts > 0 ? `${t.attempts}/${t.max_attempts}` : ''}</span>
         </div>
       `;
+      card.querySelectorAll('[data-select-task]').forEach(cb => {
+        cb.onclick = (e) => {
+          e.stopPropagation();
+          if (cb.checked) state.selectedTasks.add(t.id);
+          else state.selectedTasks.delete(t.id);
+          updateBulkBar();
+        };
+      });
       card.querySelectorAll('[data-open-url]').forEach(chip => {
         chip.onclick = (e) => {
           e.stopPropagation();
@@ -721,8 +734,13 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
     permBox.classList.add('hidden');
   }
 
+  const telemetryParts = [];
+  if (t.total_tokens) telemetryParts.push(`<span>Tokens: ${t.total_tokens.toLocaleString()}</span>`);
+  if (t.cost_usd) telemetryParts.push(`<span>Cost: $${t.cost_usd.toFixed(4)}</span>`);
+  if (t.duration_sec) telemetryParts.push(`<span>Runtime: ${t.duration_sec}s</span>`);
   document.getElementById('td-meta-bar').innerHTML = `
     <span>Attempts: ${t.attempts}/${t.max_attempts}</span>
+    ${telemetryParts.join('')}
     ${t.branch ? `<span>Branch: ${esc(t.branch)}</span>` : ''}
     ${t.worktree_path ? `<span>Worktree: ${esc(t.worktree_path)}</span>` : ''}
   `;
@@ -896,6 +914,9 @@ async function openTaskModal(taskId) {
     if (d.children && d.children.length > 0) {
       relParts.push(`<div><strong>Children:</strong> ${d.children.map(c => `<a class="mono rel-link" data-open-task="${esc(c.id)}">${esc(c.id)}</a>${esc(c.title)} <span class="meta-text">(${esc(c.status)})</span>`).join(' · ')}</div>`);
     }
+    if (d.depends_on && d.depends_on.length > 0) {
+      relParts.push(`<div><strong>Depends on:</strong> ${d.depends_on.map(c => `<a class="mono rel-link" data-open-task="${esc(c.id)}">${esc(c.id)}</a>${esc(c.title)} <span class="meta-text">(${esc(c.status)})</span>`).join(' · ')}</div>`);
+    }
     if (relParts.length > 0) {
       relBox.innerHTML = relParts.join('');
       relBox.querySelectorAll('[data-open-task]').forEach(a => {
@@ -1042,13 +1063,24 @@ function openRepoModal(existing = null) {
   document.getElementById('rp-name').value = existing ? existing.name : '';
   document.getElementById('rp-branch').value = existing ? existing.base_branch : 'main';
   document.getElementById('rp-tools').value = existing ? existing.allowed_tools : 'Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git diff *),Bash(git status *)';
+  const verifyEl = document.getElementById('rp-verify-cmd');
+  if (verifyEl) verifyEl.value = existing ? (existing.verify_cmd || '') : '';
   renderToolPresets('rp-tool-presets', 'rp-tools');
   document.getElementById('rp-active').checked = existing ? !!existing.active : true;
   document.getElementById('btn-delete-repo').classList.toggle('hidden', !existing);
   document.getElementById('repo-modal').classList.remove('hidden');
 }
 
-function openCreateTaskModal() {
+function updateBulkBar() {
+  const bar = document.getElementById('bulk-bar');
+  const cnt = document.getElementById('bulk-count');
+  if (!bar || !cnt) return;
+  const n = state.selectedTasks.size;
+  cnt.textContent = `${n} selected`;
+  bar.classList.toggle('hidden', n === 0);
+}
+
+async function openCreateTaskModal() {
   if (state.projects.length === 0) {
     toast('Add a repository first before creating tasks.', 'error');
     openRepoModal();
@@ -1057,6 +1089,15 @@ function openCreateTaskModal() {
   const sel = document.getElementById('ct-project');
   sel.innerHTML = state.projects.map(p => `<option value="${esc(p.slug)}">${esc(p.name)} (${esc(p.slug)})</option>`).join('');
   if (state.filterProject) sel.value = state.filterProject;
+  const tplSel = document.getElementById('ct-template');
+  if (tplSel && typeof api().GetTaskTemplates === 'function') {
+    try {
+      state.templates = (await api().GetTaskTemplates()) || [];
+      tplSel.innerHTML = '<option value="">None</option>' +
+        state.templates.map(tpl => `<option value="${esc(tpl.id)}">${esc(tpl.name)}</option>`).join('');
+      tplSel.value = '';
+    } catch {}
+  }
   document.getElementById('ct-title').value = '';
   document.getElementById('ct-body').value = '';
   document.getElementById('ct-parent').value = '';
@@ -2301,6 +2342,64 @@ function bindEvents() {
     renderDiffView();
   };
   document.getElementById('btn-refresh-diff').onclick = () => state.currentTaskId && loadDiff(state.currentTaskId);
+  document.getElementById('btn-run-checks')?.addEventListener('click', async () => {
+    if (!state.currentTaskId) return;
+    const btn = document.getElementById('btn-run-checks');
+    btn.disabled = true;
+    btn.textContent = 'Running...';
+    try {
+      const res = await api().RunProjectVerify(state.currentTaskId);
+      toast(res.passed ? `Checks passed (${res.command})` : `Checks failed (${res.command})`, res.passed ? 'ok' : 'error');
+      const view = document.getElementById('td-wt-status');
+      if (view && res.output) {
+        view.className = res.passed ? 'wt-status-bar clean' : 'wt-status-bar';
+        view.innerHTML = `<strong>${res.passed ? 'PASS' : 'FAIL'}:</strong> <code>${esc(res.command)}</code><pre class="code-view" style="max-height:160px;margin-top:6px;">${esc(res.output)}</pre>`;
+      }
+    } catch (err) {
+      toast(`Verify failed: ${err}`, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Run Checks';
+    }
+  });
+  document.getElementById('ct-template')?.addEventListener('change', (e) => {
+    const tpl = state.templates.find(x => x.id === e.target.value);
+    if (!tpl) return;
+    const titleEl = document.getElementById('ct-title');
+    if (tpl.title_prefix && !titleEl.value.startsWith(tpl.title_prefix)) {
+      titleEl.value = tpl.title_prefix + titleEl.value;
+    }
+    document.getElementById('ct-body').value = tpl.body || '';
+    if (tpl.priority >= 1 && tpl.priority <= 4) {
+      document.getElementById('ct-priority').value = String(tpl.priority);
+    }
+  });
+  document.getElementById('btn-bulk-clear')?.addEventListener('click', () => {
+    state.selectedTasks.clear();
+    updateBulkBar();
+    renderBoard();
+  });
+  const runBulk = async (label, fn) => {
+    const ids = Array.from(state.selectedTasks);
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      try { await fn(id); } catch (err) { toast(`${label} ${id} failed: ${err}`, 'error'); }
+    }
+    state.selectedTasks.clear();
+    updateBulkBar();
+    refresh();
+  };
+  document.getElementById('btn-bulk-ready')?.addEventListener('click', () => {
+    runBulk('Move', (id) => api().UpdateTask(id, { status: 'ready' }));
+  });
+  document.getElementById('btn-bulk-ignore')?.addEventListener('click', () => {
+    runBulk('Ignore', (id) => api().UpdateTask(id, { status: 'ignored' }));
+  });
+  document.getElementById('btn-bulk-delete')?.addEventListener('click', () => {
+    const n = state.selectedTasks.size;
+    if (n === 0 || !window.confirm(`Delete ${n} selected task(s)? This cannot be undone.`)) return;
+    runBulk('Delete', (id) => api().DeleteTask(id));
+  });
   document.getElementById('btn-refresh-log').onclick = () => {
     if (!state.currentTaskId) return;
     const sel = document.getElementById('td-log-attempt');
@@ -2403,6 +2502,7 @@ function bindEvents() {
           name: document.getElementById('rp-name').value,
           base_branch: document.getElementById('rp-branch').value,
           allowed_tools: document.getElementById('rp-tools').value,
+          verify_cmd: (document.getElementById('rp-verify-cmd')?.value || '').trim(),
           active: document.getElementById('rp-active').checked,
         });
         toast('Repository updated', 'ok');
@@ -2412,6 +2512,7 @@ function bindEvents() {
           name: document.getElementById('rp-name').value.trim(),
           base_branch: document.getElementById('rp-branch').value.trim(),
           allowed_tools: document.getElementById('rp-tools').value.trim(),
+          verify_cmd: (document.getElementById('rp-verify-cmd')?.value || '').trim(),
           active: document.getElementById('rp-active').checked,
         });
         toast('Repository added', 'ok');
