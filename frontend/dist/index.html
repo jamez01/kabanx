@@ -20,7 +20,6 @@
         <button id="btn-pause" class="btn btn-secondary" title="Pause or resume autonomous manager">Pause</button>
         <button id="btn-tick" class="btn btn-secondary" title="Trigger manager tick now">Tick</button>
         <button id="btn-overview" class="btn btn-secondary" title="Summarize all cards and what needs attention">Overview</button>
-        <button id="btn-discover" class="btn btn-secondary" title="Discover and prioritize tasks from repos, notes, and GitHub">Discover</button>
         <button id="btn-new-task" class="btn btn-primary">+ New Task</button>
         <button id="btn-add-repo" class="btn btn-secondary">+ Add Repo</button>
         <button id="btn-activity" class="btn btn-secondary">Activity</button>
@@ -357,91 +356,6 @@
     </div>
   </div>
 
-  <!-- Discover Work Modal -->
-  <div id="discover-modal" class="modal-overlay hidden">
-    <div class="modal modal-lg">
-      <div class="modal-header">
-        <h3>Discover & Prioritize Work</h3>
-        <button class="btn-close" data-close="discover-modal">&times;</button>
-      </div>
-      <div class="modal-body form-grid">
-        <div id="disc-status-bar" class="diag-box hidden"></div>
-
-        <label>Prioritization Prompt
-          <textarea id="disc-prompt" rows="3" placeholder="e.g. Prioritize tasks from teammates A or B as urgent. Appropriately prioritize anything else."></textarea>
-        </label>
-
-        <div class="row-2">
-          <div class="dir-section">
-            <div class="dir-header">
-              <span>Workspace Folders (scan for git repos)</span>
-              <button id="btn-add-ws-dir" class="btn btn-secondary btn-sm">+ Add Folder</button>
-            </div>
-            <div id="disc-ws-list" class="dir-list"></div>
-          </div>
-
-          <div class="dir-section">
-            <div class="dir-header">
-              <span>Docs / Notes Folders (optional, e.g. Obsidian)</span>
-              <button id="btn-add-docs-dir" class="btn btn-secondary btn-sm">+ Add Folder</button>
-            </div>
-            <div id="disc-docs-list" class="dir-list"></div>
-          </div>
-        </div>
-
-        <div class="row-2">
-          <label class="checkbox-label">
-            <input id="disc-github" type="checkbox" checked />
-            Scan GitHub issues &amp; PRs involving me (<code>gh</code> CLI)
-          </label>
-          <label class="checkbox-label">
-            <input id="disc-claude-md" type="checkbox" checked />
-            Include global <code>CLAUDE.md</code> context
-          </label>
-        </div>
-
-        <label class="checkbox-label">
-          <input id="disc-auto-triage" type="checkbox" />
-          Auto-promote <code>triage</code> &rarr; <code>ready</code> (unchecked = cards stay in Triage until you approve them)
-        </label>
-
-        <div class="row-3">
-          <label>Default Status for New Cards
-            <select id="disc-default-status">
-              <option value="triage">triage (review before dispatch)</option>
-              <option value="ready">ready (dispatch automatically)</option>
-            </select>
-          </label>
-          <label>Auto-Sync Schedule
-            <select id="disc-schedule-mode">
-              <option value="off">Off (manual only)</option>
-              <option value="1h">Every 1 hour</option>
-              <option value="4h">Every 4 hours</option>
-              <option value="daily">Daily</option>
-            </select>
-          </label>
-          <label class="checkbox-label" style="margin-top:18px;">
-            <input id="disc-schedule-quick" type="checkbox" checked />
-            Schedule uses Quick GitHub Sync
-          </label>
-        </div>
-
-        <div id="disc-last-run" class="meta-text"></div>
-
-        <div class="actions-row" style="flex-wrap:wrap;">
-          <button id="btn-run-discover" class="btn btn-primary">Run Full Discovery</button>
-          <button id="btn-run-quick-gh" class="btn btn-secondary">Quick GitHub Sync</button>
-          <button id="btn-cancel-discover" class="btn btn-danger hidden">Cancel</button>
-          <button id="btn-save-discover" class="btn btn-secondary">Save Config</button>
-          <button id="btn-view-disc-log" class="btn btn-secondary">View Log</button>
-          <button class="btn btn-secondary" data-close="discover-modal">Close</button>
-        </div>
-
-        <pre id="disc-log-view" class="code-view hidden" style="max-height: 220px;"></pre>
-      </div>
-    </div>
-  </div>
-
   <!-- Settings & Diagnostics Modal -->
   <div id="settings-modal" class="modal-overlay hidden">
     <div class="modal modal-lg" style="max-width:820px; max-height:88vh;">
@@ -451,6 +365,7 @@
       </div>
       <div class="modal-tabs" id="settings-tabs">
         <button class="tab active" data-stab="general" type="button">General</button>
+        <button class="tab" data-stab="sync" type="button">Discovery / Sync</button>
         <button class="tab" data-stab="permissions" type="button">Tool Permissions</button>
         <button class="tab" data-stab="mcp" type="button">MCP Servers</button>
         <button class="tab" data-stab="prompts" type="button">Prompts</button>
@@ -488,6 +403,172 @@
             </label>
             <div class="actions-row">
               <button id="btn-install-autostart" class="btn btn-secondary" type="button">Install Autostart</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Discovery / Sync -->
+        <div class="tab-panel" id="stab-sync">
+          <div class="form-grid">
+            <div class="actions-row" style="justify-content:space-between; align-items:center; flex-wrap:wrap;">
+              <p class="meta-text" style="margin:0; flex:1; min-width:240px;">Configure discovery sources and independent schedules for each sync type. If the app is closed or another sync is running when a schedule is due, it will catch up and run automatically.</p>
+              <div class="actions-row">
+                <button id="btn-cancel-discover" type="button" class="btn btn-danger btn-sm hidden">Cancel Running Sync</button>
+                <button id="btn-view-disc-log" type="button" class="btn btn-secondary btn-sm">View Log</button>
+              </div>
+            </div>
+
+            <div id="disc-status-bar" class="diag-box hidden"></div>
+            <pre id="disc-log-view" class="code-view hidden" style="max-height: 180px;"></pre>
+
+            <div class="settings-section">
+              <div class="md-field-header"><span>Discovery Sources &amp; Rules</span></div>
+
+              <label>Prioritization Prompt
+                <textarea id="disc-prompt" rows="3" placeholder="e.g. Prioritize tasks from teammates A or B as urgent. Appropriately prioritize anything else."></textarea>
+              </label>
+
+              <div class="row-2">
+                <div class="dir-section">
+                  <div class="dir-header">
+                    <span>Workspace Folders (scan for git repos)</span>
+                    <button id="btn-add-ws-dir" type="button" class="btn btn-secondary btn-sm">+ Add Folder</button>
+                  </div>
+                  <div id="disc-ws-list" class="dir-list"></div>
+                </div>
+
+                <div class="dir-section">
+                  <div class="dir-header">
+                    <span>Docs / Notes Folders (optional, e.g. Obsidian)</span>
+                    <button id="btn-add-docs-dir" type="button" class="btn btn-secondary btn-sm">+ Add Folder</button>
+                  </div>
+                  <div id="disc-docs-list" class="dir-list"></div>
+                </div>
+              </div>
+
+              <div class="row-2">
+                <label class="checkbox-label">
+                  <input id="disc-github" type="checkbox" checked />
+                  Scan GitHub issues &amp; PRs involving me (<code>gh</code> CLI)
+                </label>
+                <label class="checkbox-label">
+                  <input id="disc-claude-md" type="checkbox" checked />
+                  Include global <code>CLAUDE.md</code> context
+                </label>
+              </div>
+
+              <label class="checkbox-label">
+                <input id="disc-auto-triage" type="checkbox" />
+                Auto-promote <code>triage</code> &rarr; <code>ready</code> (unchecked = cards stay in Triage until you approve them)
+              </label>
+
+              <div class="row-2">
+                <label>Default Status for New Cards
+                  <select id="disc-default-status">
+                    <option value="triage">triage (review before dispatch)</option>
+                    <option value="ready">ready (dispatch automatically)</option>
+                  </select>
+                </label>
+                <div id="disc-last-run" class="meta-text" style="display:flex; align-items:flex-end; padding-bottom:6px;"></div>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header"><span>Built-in Sync Schedules</span></div>
+
+              <div class="dir-item" style="align-items:center; gap:12px; flex-wrap:wrap;">
+                <div style="flex:1; min-width:220px;">
+                  <strong>Local Sync</strong>
+                  <div class="meta-text">Checks documentation, notes, global <code>CLAUDE.md</code>, and local workspace repos (no GitHub).</div>
+                  <div class="meta-text" id="set-sync-local-last">Last run: Never</div>
+                </div>
+                <div class="actions-row" style="align-items:center;">
+                  <select id="set-sync-local">
+                    <option value="off">Off</option>
+                    <option value="30m">30 minutes</option>
+                    <option value="1h">1 hour</option>
+                    <option value="2h">2 hours</option>
+                    <option value="4h">4 hours</option>
+                    <option value="daily">Daily</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-run-sync-local">Run Now</button>
+                </div>
+              </div>
+
+              <div class="dir-item" style="align-items:center; gap:12px; flex-wrap:wrap;">
+                <div style="flex:1; min-width:220px;">
+                  <strong>Quick GitHub Sync</strong>
+                  <div class="meta-text">Fast check for newly assigned, review-requested, or authored GitHub issues &amp; PRs.</div>
+                  <div class="meta-text" id="set-sync-quick-last">Last run: Never</div>
+                </div>
+                <div class="actions-row" style="align-items:center;">
+                  <select id="set-sync-quick-gh">
+                    <option value="off">Off</option>
+                    <option value="30m">30 minutes</option>
+                    <option value="1h">1 hour</option>
+                    <option value="2h">2 hours</option>
+                    <option value="4h">4 hours</option>
+                    <option value="daily">Daily</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-run-sync-quick">Run Now</button>
+                </div>
+              </div>
+
+              <div class="dir-item" style="align-items:center; gap:12px; flex-wrap:wrap;">
+                <div style="flex:1; min-width:220px;">
+                  <strong>Full GitHub Sync</strong>
+                  <div class="meta-text">Full discovery across GitHub, workspace repositories, and docs/notes.</div>
+                  <div class="meta-text" id="set-sync-full-last">Last run: Never</div>
+                </div>
+                <div class="actions-row" style="align-items:center;">
+                  <select id="set-sync-full-gh">
+                    <option value="off">Off</option>
+                    <option value="30m">30 minutes</option>
+                    <option value="1h">1 hour</option>
+                    <option value="2h">2 hours</option>
+                    <option value="4h">4 hours</option>
+                    <option value="daily">Daily</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-run-sync-full">Run Now</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <div class="md-field-header">
+                <span>Additional LLM Prompt Syncs</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-sync-custom-add">+ Add Sync</button>
+              </div>
+              <p class="meta-text" style="margin:0;">Optional custom syncs executed by the Discovery agent with your prompt — useful for querying MCP servers (Linear, Notion, Calendar, etc.).</p>
+              <div id="set-sync-custom-list" class="dir-list"></div>
+
+              <div id="set-sync-custom-editor" class="mcp-editor hidden">
+                <div class="md-field-header">
+                  <span id="set-sync-editor-title">Add Custom Sync</span>
+                  <button type="button" class="btn-link" id="btn-sync-custom-cancel">Cancel</button>
+                </div>
+                <div class="row-2">
+                  <label>Name
+                    <input id="sync-ed-name" type="text" placeholder="e.g. Linear MCP Sync" />
+                  </label>
+                  <label>Schedule
+                    <select id="sync-ed-schedule">
+                      <option value="off">Off</option>
+                      <option value="30m">30 minutes</option>
+                      <option value="1h">1 hour</option>
+                      <option value="2h">2 hours</option>
+                      <option value="4h">4 hours</option>
+                      <option value="daily">Daily</option>
+                    </select>
+                  </label>
+                </div>
+                <label>LLM Prompt
+                  <textarea id="sync-ed-prompt" rows="3" placeholder="e.g. Check my assigned Linear issues via MCP and create any missing kabanx cards in triage..."></textarea>
+                </label>
+                <div class="actions-row" style="justify-content:flex-end;">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-sync-custom-apply">Apply Sync</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

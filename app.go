@@ -444,6 +444,47 @@ func (a *App) StartQuickGitHubSync() error {
 	return a.engine.StartQuickGitHubSync(ctx)
 }
 
+func (a *App) StartLocalSync() error {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.engine.StartLocalSync(ctx)
+}
+
+func (a *App) StartCustomSync(syncID string) error {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return a.engine.StartCustomSync(ctx, syncID)
+}
+
+func (a *App) GetSyncScheduleConfig() (store.SyncScheduleConfig, error) {
+	return a.store.GetSyncScheduleConfig()
+}
+
+// SaveSyncScheduleConfig persists updated schedules while preserving existing
+// last-run timestamps recorded by background syncs.
+func (a *App) SaveSyncScheduleConfig(cfg store.SyncScheduleConfig) error {
+	existing, err := a.store.GetSyncScheduleConfig()
+	if err == nil {
+		cfg.LastLocalRunAt = existing.LastLocalRunAt
+		cfg.LastQuickRunAt = existing.LastQuickRunAt
+		cfg.LastFullRunAt = existing.LastFullRunAt
+		lastByID := make(map[string]int64, len(existing.CustomSyncs))
+		for _, item := range existing.CustomSyncs {
+			lastByID[item.ID] = item.LastRunAt
+		}
+		for i := range cfg.CustomSyncs {
+			if prev, ok := lastByID[cfg.CustomSyncs[i].ID]; ok {
+				cfg.CustomSyncs[i].LastRunAt = prev
+			}
+		}
+	}
+	return a.store.SaveSyncScheduleConfig(cfg)
+}
+
 // --- Worker Control & Git/PR Shipping ---
 
 func (a *App) CancelTaskWorker(taskID string) bool {

@@ -21,7 +21,7 @@ import (
 
 type DiscoveryStatus struct {
 	Running    bool   `json:"running"`
-	Mode       string `json:"mode"` // "full" | "github"
+	Mode       string `json:"mode"` // "full" | "github" | "local" | "custom"
 	StartedAt  int64  `json:"started_at"`
 	FinishedAt int64  `json:"finished_at"`
 	Message    string `json:"message"`
@@ -219,7 +219,7 @@ func (e *Engine) CancelDiscovery() {
 }
 
 func (e *Engine) StartDiscovery(parentCtx context.Context, cfg store.DiscoveryConfig) error {
-	return e.startDiscoveryWithMode(parentCtx, cfg, "full")
+	return e.startDiscoveryWithMode(parentCtx, cfg, "full", nil)
 }
 
 // StartQuickGitHubSync runs a fast GitHub-only discovery sync against registered repos.
@@ -229,10 +229,47 @@ func (e *Engine) StartQuickGitHubSync(parentCtx context.Context) error {
 		cfg = store.DefaultDiscoveryConfig()
 	}
 	cfg.IncludeGitHub = true
-	return e.startDiscoveryWithMode(parentCtx, cfg, "github")
+	return e.startDiscoveryWithMode(parentCtx, cfg, "github", nil)
 }
 
-func (e *Engine) startDiscoveryWithMode(parentCtx context.Context, cfg store.DiscoveryConfig, mode string) error {
+// StartLocalSync runs a local-only discovery sync checking docs/notes, global CLAUDE.md, and workspace repos.
+func (e *Engine) StartLocalSync(parentCtx context.Context) error {
+	cfg, err := e.store.GetDiscoveryConfig()
+	if err != nil {
+		cfg = store.DefaultDiscoveryConfig()
+	}
+	cfg.IncludeGitHub = false
+	return e.startDiscoveryWithMode(parentCtx, cfg, "local", nil)
+}
+
+// StartCustomSync runs an optional user-defined LLM prompt sync (e.g. for MCP integrations).
+func (e *Engine) StartCustomSync(parentCtx context.Context, syncID string) error {
+	schedCfg, err := e.store.GetSyncScheduleConfig()
+	if err != nil {
+		return err
+	}
+	var target *store.CustomSyncItem
+	for i := range schedCfg.CustomSyncs {
+		if schedCfg.CustomSyncs[i].ID == syncID {
+			cp := schedCfg.CustomSyncs[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("custom sync %q not found", syncID)
+	}
+	if strings.TrimSpace(target.Prompt) == "" {
+		return fmt.Errorf("custom sync %q has an empty prompt", target.Name)
+	}
+	discCfg, err := e.store.GetDiscoveryConfig()
+	if err != nil {
+		discCfg = store.DefaultDiscoveryConfig()
+	}
+	return e.startDiscoveryWithMode(parentCtx, discCfg, "custom", target)
+}
+
+func (e *Engine) startDiscoveryWithMode(parentCtx context.Context, cfg store.DiscoveryConfig, mode string, customSync *store.CustomSyncItem) error {
 	e.discMu.Lock()
 	if e.discStatus.Running {
 		e.discMu.Unlock()
@@ -252,8 +289,17 @@ func (e *Engine) startDiscoveryWithMode(parentCtx context.Context, cfg store.Dis
 	e.discCancel = cancel
 	e.discLogPath = logPath
 	startMsg := "Scanning workspace folders and sources..."
-	if mode == "github" {
+	switch mode {
+	case "github":
 		startMsg = "Running quick GitHub sync..."
+	case "local":
+		startMsg = "Running local docs/notes & repo sync..."
+	case "custom":
+		if customSync != nil && customSync.Name != "" {
+			startMsg = fmt.Sprintf("Running custom sync: %s...", customSync.Name)
+		} else {
+			startMsg = "Running custom LLM sync..."
+		}
 	}
 	e.discStatus = DiscoveryStatus{
 		Running:   true,
@@ -267,28 +313,45 @@ func (e *Engine) startDiscoveryWithMode(parentCtx context.Context, cfg store.Dis
 	e.emit("discover:status")
 
 	e.wg.Add(1)
-	go e.runDiscovery(ctx, cancel, claudePath, cfg, mode, logPath)
+	go e.runDiscovery(ctx, cancel, claudePath, cfg, mode, customSync, logPath)
 	return nil
 }
 
-func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, claudePath string, cfg store.DiscoveryConfig, mode string, logPath string) {
+func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, claudePath string, cfg store.DiscoveryConfig, mode string, customSync *store.CustomSyncItem, logPath string) {
 	defer e.wg.Done()
 	defer cancel()
 
+	cooldownKey := mode
+	customID := ""
+	if mode == "custom" && customSync != nil {
+		customID = customSync.ID
+		cooldownKey = "custom:" + customID
+	}
+
 	finish := func(msg, errStr string) {
+		now := time.Now()
 		e.discMu.Lock()
 		e.discStatus.Running = false
-		e.discStatus.FinishedAt = time.Now().Unix()
+		e.discStatus.FinishedAt = now.Unix()
 		e.discStatus.Message = msg
 		e.discStatus.Error = errStr
 		e.discCancel = nil
+		if errStr == "" {
+			delete(e.syncCooldown, cooldownKey)
+		} else {
+			e.syncCooldown[cooldownKey] = now.Add(syncFailureBackoff)
+		}
 		e.discMu.Unlock()
 		if errStr == "" {
-			cfg.LastRunAt = time.Now().Unix()
+			cfg.LastRunAt = now.Unix()
 			_ = e.store.SaveDiscoveryConfig(cfg)
+			_ = e.store.MarkSyncCompleted(mode, customID, now.Unix())
 		}
 		e.emit("discover:status")
 		e.emit("board:updated")
+		if errStr == "" {
+			e.triggerSyncCheck()
+		}
 	}
 
 	logFile, err := os.Create(logPath)
@@ -317,15 +380,24 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	}
 
 	var discoveredRepos []DiscoveredRepo
-	if mode == "full" {
+	if mode == "full" || mode == "local" {
 		discoveredRepos = ScanWorkspaceRepos(cfg.WorkspaceDirs, registeredPaths)
 	}
 	e.discMu.Lock()
 	e.discStatus.ReposFound = len(discoveredRepos)
-	if mode == "github" {
+	switch mode {
+	case "github":
 		e.discStatus.Message = "Checking GitHub issues & PRs..."
-	} else {
-		e.discStatus.Message = fmt.Sprintf("Found %d repos; invoking Claude discovery agent...", len(discoveredRepos))
+	case "local":
+		e.discStatus.Message = fmt.Sprintf("Found %d local repo(s); checking docs/notes...", len(discoveredRepos))
+	case "custom":
+		if customSync != nil {
+			e.discStatus.Message = fmt.Sprintf("Running custom sync: %s...", customSync.Name)
+		} else {
+			e.discStatus.Message = "Running custom LLM sync..."
+		}
+	default:
+		e.discStatus.Message = fmt.Sprintf("Found %d repos; invoking discovery agent...", len(discoveredRepos))
 	}
 	e.discMu.Unlock()
 	e.emit("discover:status")
@@ -335,12 +407,20 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	writeLog("Pre-scanned %d git repos", len(discoveredRepos))
 
 	globalClaudeFiles := []string{}
-	if mode == "full" && cfg.IncludeClaude {
+	if (mode == "full" || mode == "local") && cfg.IncludeClaude {
 		globalClaudeFiles = FindGlobalClaudeMDs()
 	}
 
+	// Fast zero-LLM exit for Local Sync when no local sources are configured.
+	if mode == "local" && len(cfg.WorkspaceDirs) == 0 && len(cfg.DocsDirs) == 0 && len(globalClaudeFiles) == 0 {
+		msg := "Local Sync: no workspace, docs, or CLAUDE.md sources configured"
+		writeLog("%s", msg)
+		finish(msg, "")
+		return
+	}
+
 	ghPath, ghErr := exec.LookPath("gh")
-	hasGH := cfg.IncludeGitHub && ghErr == nil && ghPath != ""
+	hasGH := mode != "local" && mode != "custom" && cfg.IncludeGitHub && ghErr == nil && ghPath != ""
 	ghUser := ""
 	if hasGH {
 		if out, err := exec.CommandContext(ctx, ghPath, "api", "user", "--jq", ".login").Output(); err == nil {
@@ -397,20 +477,30 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	}
 	defer cleanup()
 
-	promptCfg := cfg
-	if mode == "github" {
-		promptCfg.DocsDirs = nil
-		promptCfg.WorkspaceDirs = nil
-	}
-	prompt := buildDiscoveryPrompt(promptCfg, existingProjects, discoveredRepos, existingTasks, globalClaudeFiles, hasGH, ghUser)
-	if hasGH && ghUser != "" {
-		prompt += "\n" + formatOwnedGitHubSection(ownedGH)
-	}
-	if mode == "github" {
-		prompt += "\nIMPORTANT: This is a Quick GitHub Sync. Do NOT read local files, Obsidian notes, or workspace repos. ONLY create cards from the Pre-Filtered GitHub Issues & PRs list above using mcp__kabanx__kanban_create.\n"
-		if syncState, sErr := e.store.GetGitHubSyncState(); sErr == nil && syncState.LastWatermarkAt > 0 {
-			prompt += fmt.Sprintf("\n## Incremental Watermark\nLast seen GitHub update watermark: `%s`.\n",
-				time.Unix(syncState.LastWatermarkAt, 0).UTC().Format(time.RFC3339))
+	var prompt string
+	if mode == "custom" && customSync != nil {
+		prompt = buildCustomSyncPrompt(cfg, *customSync, existingProjects, existingTasks)
+	} else {
+		promptCfg := cfg
+		if mode == "github" {
+			promptCfg.DocsDirs = nil
+			promptCfg.WorkspaceDirs = nil
+		}
+		if mode == "local" {
+			promptCfg.IncludeGitHub = false
+		}
+		prompt = buildDiscoveryPrompt(promptCfg, existingProjects, discoveredRepos, existingTasks, globalClaudeFiles, hasGH, ghUser)
+		if hasGH && ghUser != "" {
+			prompt += "\n" + formatOwnedGitHubSection(ownedGH)
+		}
+		if mode == "github" {
+			prompt += "\nIMPORTANT: This is a Quick GitHub Sync. Do NOT read local files, Obsidian notes, or workspace repos. ONLY create cards from the Pre-Filtered GitHub Issues & PRs list above using mcp__kabanx__kanban_create.\n"
+			if syncState, sErr := e.store.GetGitHubSyncState(); sErr == nil && syncState.LastWatermarkAt > 0 {
+				prompt += fmt.Sprintf("\n## Incremental Watermark\nLast seen GitHub update watermark: `%s`.\n",
+					time.Unix(syncState.LastWatermarkAt, 0).UTC().Format(time.RFC3339))
+			}
+		} else if mode == "local" {
+			prompt += "\nIMPORTANT: This is a Local Sync. Do NOT query GitHub or run `gh` commands. Focus strictly on documentation/notes directories, global CLAUDE.md files, and local workspace repositories.\n"
 		}
 	}
 	prompt = e.AppendRolePrompt(prompt, store.RoleDiscovery)
@@ -422,9 +512,11 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 		mcpCfg, _ := e.store.GetMCPConfig()
 		allowedTools = mergeToolLists("mcp__kabanx__*", strings.Join(mcpCfg.EnabledToolWildcards(store.RoleDiscovery), ","))
 		maxTurns = 12
+	} else if mode == "custom" {
+		maxTurns = 24
 	}
 	var addDirs []string
-	if mode == "full" {
+	if mode == "full" || mode == "local" {
 		added := make(map[string]bool)
 		for _, d := range append(append([]string{}, cfg.WorkspaceDirs...), cfg.DocsDirs...) {
 			d = strings.TrimSpace(d)
@@ -632,5 +724,53 @@ func buildDiscoveryPrompt(
 	b.WriteString("3. Create non-duplicate, verified-incomplete, user-owned tasks via `mcp__kabanx__kanban_create` with clear titles, concise bodies citing ALL source links (GitHub URL / note file path / author), and appropriate priorities.\n")
 	b.WriteString("4. Update priority/status of existing tasks via `mcp__kabanx__kanban_update` if the user's instructions call for it.\n")
 	b.WriteString("5. Finish with a concise plain-text summary of: repos added, tasks created (with priority), existing tasks reprioritized, duplicates merged, and completed/non-owned items skipped.\n")
+	return b.String()
+}
+
+func buildCustomSyncPrompt(
+	cfg store.DiscoveryConfig,
+	item store.CustomSyncItem,
+	existingProjects []store.Project,
+	existingTasks []store.Task,
+) string {
+	defaultStatus := cfg.DefaultStatus
+	if defaultStatus != store.StatusReady && defaultStatus != store.StatusTriage {
+		defaultStatus = store.StatusTriage
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("You are the kabanx custom sync agent running scheduled sync: %q.\n", item.Name))
+	b.WriteString("Follow the user's sync instructions below using your available MCP tools and `mcp__kabanx__*` tools.\n")
+	b.WriteString(fmt.Sprintf("Default status for newly created cards: %q (priority scale: 1 = Urgent/Critical, 2 = High, 3 = Normal, 4 = Low).\n", defaultStatus))
+	b.WriteString("Always check existing board tasks before calling `mcp__kabanx__kanban_create` so you never create duplicates.\n\n")
+
+	b.WriteString("## Custom Sync Instructions\n")
+	b.WriteString(strings.TrimSpace(item.Prompt))
+	b.WriteString("\n\n")
+
+	if len(existingProjects) > 0 {
+		raw, _ := json.Marshal(existingProjects)
+		b.WriteString("## Currently Registered Projects\n" + string(raw) + "\n\n")
+	}
+
+	if len(existingTasks) > 0 {
+		type compactTask struct {
+			ID          string `json:"id"`
+			ProjectSlug string `json:"project_slug"`
+			Title       string `json:"title"`
+			Status      string `json:"status"`
+			Priority    int    `json:"priority"`
+		}
+		compact := make([]compactTask, 0, len(existingTasks))
+		for _, t := range existingTasks {
+			compact = append(compact, compactTask{
+				ID: t.ID, ProjectSlug: t.ProjectSlug, Title: t.Title, Status: t.Status, Priority: t.Priority,
+			})
+		}
+		raw, _ := json.Marshal(compact)
+		b.WriteString("## Existing Board Tasks (DO NOT DUPLICATE)\n" + string(raw) + "\n\n")
+	}
+
+	b.WriteString("## Output\n")
+	b.WriteString("Finish with a concise plain-text summary of what was checked, tasks created or updated, and any items skipped.\n")
 	return b.String()
 }

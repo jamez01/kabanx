@@ -51,10 +51,12 @@ type Engine struct {
 	wakeCh      chan struct{}
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
-	discMu      sync.Mutex
-	discStatus  DiscoveryStatus
-	discCancel  context.CancelFunc
-	discLogPath string
+	discMu       sync.Mutex
+	discStatus   DiscoveryStatus
+	discCancel   context.CancelFunc
+	discLogPath  string
+	syncCooldown map[string]time.Time
+	syncWakeCh   chan struct{}
 }
 
 func New(s *store.Store, dbPath string, maxWorkers int, onChange func(eventName string)) *Engine {
@@ -76,7 +78,9 @@ func New(s *store.Store, dbPath string, maxWorkers int, onChange func(eventName 
 		running:       make(map[string]bool),
 		workerCancels: make(map[string]context.CancelFunc),
 		claudePath:    claudePath,
-		wakeCh:     make(chan struct{}, 1),
+		wakeCh:        make(chan struct{}, 1),
+		syncCooldown:  make(map[string]time.Time),
+		syncWakeCh:    make(chan struct{}, 1),
 	}
 }
 
@@ -245,6 +249,8 @@ func (e *Engine) loop(ctx context.Context) {
 
 	// Run initial tick promptly
 	e.tick(ctx)
+	// Also check for any missed/overdue sync schedules immediately on startup.
+	e.checkScheduledDiscovery(ctx)
 
 	for {
 		select {
@@ -258,6 +264,8 @@ func (e *Engine) loop(ctx context.Context) {
 				e.tick(ctx)
 			}
 		case <-schedTicker.C:
+			e.checkScheduledDiscovery(ctx)
+		case <-e.syncWakeCh:
 			e.checkScheduledDiscovery(ctx)
 		case <-ghPollTicker.C:
 			e.mu.Lock()
@@ -276,30 +284,129 @@ func (e *Engine) loop(ctx context.Context) {
 	}
 }
 
-func (e *Engine) checkScheduledDiscovery(ctx context.Context) {
-	cfg, err := e.store.GetDiscoveryConfig()
-	if err != nil || cfg.ScheduleMode == "" || cfg.ScheduleMode == "off" {
-		return
+// ScheduledSyncCandidate describes an enabled sync schedule that is due or overdue.
+type ScheduledSyncCandidate struct {
+	Key       string        // "local", "github", "full", or "custom:<id>"
+	Mode      string        // "local", "github", "full", or "custom"
+	CustomID  string        // set when Mode == "custom"
+	LastRunAt int64         // unix seconds of last successful run (0 if never)
+	Interval  time.Duration // configured interval
+	OverdueBy time.Duration // how long past its schedule it is
+	Ratio     float64       // overdue ranking score (higher = run sooner)
+}
+
+const syncFailureBackoff = 5 * time.Minute
+
+// FindDueSyncs returns all enabled sync schedules that are due (or missed their schedule)
+// as of nowUnix, ordered so the most overdue run catches up first.
+func FindDueSyncs(cfg store.SyncScheduleConfig, nowUnix int64) []ScheduledSyncCandidate {
+	var due []ScheduledSyncCandidate
+	addIfDue := func(key, mode, customID, schedule string, lastRunAt int64) {
+		interval, ok := store.SyncIntervalDuration(schedule)
+		if !ok || interval <= 0 {
+			return
+		}
+		intervalSec := int64(interval.Seconds())
+		elapsed := nowUnix - lastRunAt
+		if lastRunAt > 0 && elapsed < intervalSec {
+			return
+		}
+		var overdue time.Duration
+		var ratio float64
+		if lastRunAt <= 0 {
+			// Never run yet: treat as due with moderate catch-up priority behind severely overdue syncs.
+			overdue = interval
+			ratio = 1.5
+		} else {
+			overdue = time.Duration(elapsed-intervalSec) * time.Second
+			ratio = float64(elapsed) / float64(intervalSec)
+		}
+		due = append(due, ScheduledSyncCandidate{
+			Key:       key,
+			Mode:      mode,
+			CustomID:  customID,
+			LastRunAt: lastRunAt,
+			Interval:  interval,
+			OverdueBy: overdue,
+			Ratio:     ratio,
+		})
 	}
-	var interval time.Duration
-	switch cfg.ScheduleMode {
-	case "1h":
-		interval = time.Hour
-	case "4h":
-		interval = 4 * time.Hour
-	case "daily":
-		interval = 24 * time.Hour
+
+	addIfDue("local", "local", "", cfg.LocalSync, cfg.LastLocalRunAt)
+	addIfDue("github", "github", "", cfg.QuickGitHubSync, cfg.LastQuickRunAt)
+	addIfDue("full", "full", "", cfg.FullGitHubSync, cfg.LastFullRunAt)
+	for _, item := range cfg.CustomSyncs {
+		if strings.TrimSpace(item.Prompt) == "" {
+			continue
+		}
+		addIfDue("custom:"+item.ID, "custom", item.ID, item.Schedule, item.LastRunAt)
+	}
+
+	modeOrder := map[string]int{"local": 0, "github": 1, "full": 2, "custom": 3}
+	sort.SliceStable(due, func(i, j int) bool {
+		if due[i].Ratio != due[j].Ratio {
+			return due[i].Ratio > due[j].Ratio
+		}
+		if due[i].LastRunAt != due[j].LastRunAt {
+			return due[i].LastRunAt < due[j].LastRunAt
+		}
+		return modeOrder[due[i].Mode] < modeOrder[due[j].Mode]
+	})
+	return due
+}
+
+func (e *Engine) triggerSyncCheck() {
+	select {
+	case e.syncWakeCh <- struct{}{}:
 	default:
+	}
+}
+
+func (e *Engine) checkScheduledDiscovery(ctx context.Context) {
+	if e.GetDiscoveryStatus().Running {
 		return
 	}
-	now := time.Now().Unix()
-	if now-cfg.LastRunAt < int64(interval.Seconds()) {
+	schedCfg, err := e.store.GetSyncScheduleConfig()
+	if err != nil {
 		return
 	}
-	if cfg.ScheduleQuickGH {
-		_ = e.StartQuickGitHubSync(ctx)
-	} else {
-		_ = e.StartDiscovery(ctx, cfg)
+	now := time.Now()
+	due := FindDueSyncs(schedCfg, now.Unix())
+	if len(due) == 0 {
+		return
+	}
+
+	discCfg, _ := e.store.GetDiscoveryConfig()
+
+	for _, cand := range due {
+		e.discMu.Lock()
+		cooldownUntil := e.syncCooldown[cand.Key]
+		e.discMu.Unlock()
+		if !cooldownUntil.IsZero() && now.Before(cooldownUntil) {
+			continue
+		}
+
+		var startErr error
+		switch cand.Mode {
+		case "local":
+			startErr = e.StartLocalSync(ctx)
+		case "github":
+			startErr = e.StartQuickGitHubSync(ctx)
+		case "full":
+			startErr = e.StartDiscovery(ctx, discCfg)
+		case "custom":
+			startErr = e.StartCustomSync(ctx, cand.CustomID)
+		}
+		if startErr != nil {
+			if strings.Contains(startErr.Error(), "already running") {
+				return
+			}
+			e.discMu.Lock()
+			e.syncCooldown[cand.Key] = now.Add(syncFailureBackoff)
+			e.discMu.Unlock()
+			continue
+		}
+		return
 	}
 }
 
