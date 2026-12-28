@@ -15,6 +15,7 @@ import (
 	"kabanx/internal/gitutil"
 	"kabanx/internal/paths"
 	"kabanx/internal/store"
+	"kabanx/internal/version"
 )
 
 type Server struct {
@@ -111,7 +112,7 @@ func (srv *Server) handleRequest(req rpcRequest) rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    "kabanx",
-					"version": "0.1.0",
+					"version": version.Version,
 				},
 			},
 		}

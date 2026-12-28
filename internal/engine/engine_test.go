@@ -16,10 +16,10 @@ import (
 
 func TestMergeAllowedTools(t *testing.T) {
 	extra := "Bash(gh pr view *), Read, Bash(aws ssm get-parameter *)"
-	got := mergeAllowedTools("Read,Edit,Bash(git diff *)", &extra)
+	got := store.MergeToolLists("Read,Edit,Bash(git diff *)", extra)
 	want := "Read,Edit,Bash(git diff *),Bash(gh pr view *),Bash(aws ssm get-parameter *)"
 	if got != want {
-		t.Fatalf("mergeAllowedTools = %q, want %q", got, want)
+		t.Fatalf("MergeToolLists = %q, want %q", got, want)
 	}
 }
 

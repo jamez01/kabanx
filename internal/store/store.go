@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -127,6 +128,11 @@ func (s *Store) migrate() error {
 		`CREATE INDEX IF NOT EXISTS idx_task_messages_task ON task_messages(task_id, created_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, created_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_at DESC);`,
+		`CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		);`,
 	}
 
 	tx, err := s.db.Begin()
@@ -194,7 +200,7 @@ func (s *Store) ensureStatusCheck() error {
 	if err := s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'`).Scan(&createSQL); err != nil {
 		return err
 	}
-	if len(createSQL) == 0 || (contains(createSQL, "'ignored'") && contains(createSQL, "'waiting'")) {
+	if len(createSQL) == 0 || (strings.Contains(createSQL, "'ignored'") && strings.Contains(createSQL, "'waiting'")) {
 		return nil
 	}
 
@@ -251,19 +257,6 @@ func (s *Store) ensureStatusCheck() error {
 		}
 	}
 	return tx.Commit()
-}
-
-func contains(s, sub string) bool {
-	return len(s) >= len(sub) && indexOf(s, sub) >= 0
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }
 
 func nowUnix() int64 {

@@ -510,7 +510,7 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	maxTurns := 40
 	if mode == "github" {
 		mcpCfg, _ := e.store.GetMCPConfig()
-		allowedTools = mergeToolLists("mcp__kabanx__*", strings.Join(mcpCfg.EnabledToolWildcards(store.RoleDiscovery), ","))
+		allowedTools = store.MergeToolLists("mcp__kabanx__*", strings.Join(mcpCfg.EnabledToolWildcards(store.RoleDiscovery), ","))
 		maxTurns = 12
 	} else if mode == "custom" {
 		maxTurns = 24
