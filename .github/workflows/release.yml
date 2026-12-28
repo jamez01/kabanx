@@ -7,6 +7,10 @@ on:
         description: "Version override (X.X.X). Leave blank to auto-bump patch version (first release: 0.1.0)."
         required: false
         type: string
+      description:
+        description: "Optional release description (prepended to auto-generated release notes)."
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -203,10 +207,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          INPUT_DESCRIPTION: ${{ inputs.description }}
         run: |
           set -euo pipefail
+          NOTES_ARGS=(--generate-notes)
+          if [ -n "${INPUT_DESCRIPTION}" ]; then
+            NOTES_ARGS+=(--notes "${INPUT_DESCRIPTION}")
+          fi
           gh release create "${TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${TAG}" \
-            --generate-notes \
+            "${NOTES_ARGS[@]}" \
             dist/*
