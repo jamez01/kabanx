@@ -1657,10 +1657,36 @@ async function openSettingsModal() {
       <div><strong>Lock:</strong> ${esc(diag.lock_path)}</div>
       <div><strong>Executable:</strong> ${esc(diag.exe_path)}</div>
     `;
+    await renderWorktreesDiagnostics();
     switchSettingsTab(settingsState.activeTab || 'general');
     document.getElementById('settings-modal').classList.remove('hidden');
   } catch (err) {
     toast(`Diagnostics error: ${err}`, 'error');
+  }
+}
+
+async function renderWorktreesDiagnostics() {
+  const listEl = document.getElementById('set-worktrees-list');
+  if (!listEl || typeof api().ListWorktrees !== 'function') return;
+  listEl.innerHTML = '';
+  try {
+    const items = (await api().ListWorktrees()) || [];
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="dir-empty">No temporary worktrees found.</div>';
+      return;
+    }
+    for (const wt of items) {
+      const row = document.createElement('div');
+      row.className = 'dir-item';
+      const tags = [];
+      if (wt.orphan) tags.push('<span class="strategy-badge">orphan</span>');
+      if (wt.dirty) tags.push('<span class="strategy-badge" style="color:var(--red);">dirty</span>');
+      if (wt.ahead_commits > 0) tags.push(`<span class="strategy-badge">${wt.ahead_commits} ahead</span>`);
+      row.innerHTML = `<div style="min-width:0;"><strong>${esc(wt.project_slug)}</strong> / <span class="mono">${esc(wt.task_id)}</span> <span class="meta-text">(${esc(wt.task_status)})</span> ${tags.join(' ')}<div class="mcp-row-sub">${esc(wt.path)}</div></div>`;
+      listEl.appendChild(row);
+    }
+  } catch (err) {
+    listEl.innerHTML = `<div class="dir-empty">Failed to list worktrees: ${esc(err)}</div>`;
   }
 }
 
@@ -2492,6 +2518,15 @@ function bindEvents() {
       toast(`Autostart failed: ${err}`, 'error');
     }
   };
+  document.getElementById('btn-prune-worktrees')?.addEventListener('click', async () => {
+    try {
+      const n = await api().PruneOrphanWorktrees();
+      toast(n > 0 ? `Pruned ${n} clean orphan worktree(s)` : 'No clean orphan worktrees to prune', 'ok');
+      await renderWorktreesDiagnostics();
+    } catch (err) {
+      toast(`Prune failed: ${err}`, 'error');
+    }
+  });
 
   // Sync Schedules tab
   document.getElementById('btn-sync-custom-add').onclick = () => openCustomSyncEditor(-1);

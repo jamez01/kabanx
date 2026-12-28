@@ -37,6 +37,15 @@ func main() {
 		case "install-autostart":
 			runInstallAutostart()
 			return
+		case "list":
+			runCLIList(os.Args[2:])
+			return
+		case "add":
+			runCLIAdd(os.Args[2:])
+			return
+		case "status":
+			runCLIStatus(os.Args[2:])
+			return
 		}
 	}
 
