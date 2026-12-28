@@ -79,10 +79,51 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
-function fmtTime(unixSec) {
+function fmtFullDateTime(unixSec) {
+  if (!unixSec) return '';
+  return new Date(unixSec * 1000).toLocaleString();
+}
+
+function fmtDateTime(unixSec) {
+  if (!unixSec) return '';
+  return new Date(unixSec * 1000).toLocaleString([], {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function fmtTime(unixSec, nowMs = Date.now()) {
   if (!unixSec) return '';
   const d = new Date(unixSec * 1000);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const diffSec = Math.floor((nowMs - d.getTime()) / 1000);
+  if (diffSec < 0) {
+    return diffSec > -60 ? 'just now' : fmtDateTime(unixSec);
+  }
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 2 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
+  return fmtDateTime(unixSec);
+}
+
+function fmtTimeHtml(unixSec, className = '') {
+  if (!unixSec) return '';
+  const cls = className ? ` class="${esc(className)}"` : '';
+  return `<span${cls} data-ts="${Number(unixSec)}" title="${esc(fmtFullDateTime(unixSec))}">${esc(fmtTime(unixSec))}</span>`;
+}
+
+function refreshRelativeTimes() {
+  const nowMs = Date.now();
+  document.querySelectorAll('[data-ts]').forEach((el) => {
+    const ts = Number(el.dataset.ts);
+    if (!ts) return;
+    const next = fmtTime(ts, nowMs);
+    if (el.textContent !== next) el.textContent = next;
+  });
 }
 
 // --- Safe Lightweight Markdown Renderer ---
@@ -270,7 +311,7 @@ function renderEventCard(ev) {
     <div>
       <span class="event-kind">${esc(kindLabel)}</span>
       ${ev.task_id ? `<a class="mono rel-link" data-open-task="${esc(ev.task_id)}">${esc(ev.task_id)}</a>` : ''}
-      <span class="event-time">${fmtTime(ev.created_at)}</span>
+      ${fmtTimeHtml(ev.created_at, 'event-time')}
     </div>
     <div class="event-summary">${esc(stripAnsi(text))}</div>
     <details class="event-raw-details">
@@ -1178,7 +1219,7 @@ async function syncOpenTaskModal() {
         const mEl = document.createElement('div');
         mEl.className = `msg-item ${m.author}`;
         mEl.innerHTML = `
-          <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTime(m.created_at)}</div>
+          <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTimeHtml(m.created_at)}</div>
           <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
         `;
         msgList.appendChild(mEl);
@@ -1335,7 +1376,7 @@ async function openTaskModal(taskId) {
       const mEl = document.createElement('div');
       mEl.className = `msg-item ${m.author}`;
       mEl.innerHTML = `
-        <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTime(m.created_at)}</div>
+        <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTimeHtml(m.created_at)}</div>
         <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
       `;
       msgList.appendChild(mEl);
@@ -2306,7 +2347,11 @@ async function openDiscoverModal() {
     document.getElementById('disc-schedule-quick').checked = discoverCfg.schedule_quick_gh;
     document.getElementById('disc-auto-triage').checked = discoverCfg.auto_triage;
     const lastEl = document.getElementById('disc-last-run');
-    lastEl.textContent = discoverCfg.last_run_at ? `Last successful sync: ${new Date(discoverCfg.last_run_at * 1000).toLocaleString()}` : 'No sync completed yet.';
+    if (discoverCfg.last_run_at) {
+      lastEl.innerHTML = `Last successful sync: ${fmtTimeHtml(discoverCfg.last_run_at)}`;
+    } else {
+      lastEl.textContent = 'No sync completed yet.';
+    }
     renderDiscoverDirs();
     await updateDiscoverStatusUI();
     document.getElementById('discover-modal').classList.remove('hidden');
@@ -3067,4 +3112,5 @@ document.addEventListener('DOMContentLoaded', () => {
   bindEvents();
   subscribeRuntimeEvents();
   refresh();
+  setInterval(refreshRelativeTimes, 30000);
 });
