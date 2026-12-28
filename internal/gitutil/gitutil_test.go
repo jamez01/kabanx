@@ -134,3 +134,64 @@ func TestRemoveCleanWorktree(t *testing.T) {
 		t.Fatalf("expected worktree dir to be removed, stat err=%v", err)
 	}
 }
+
+func TestMergeTaskBranchDirtyMainAndConflictAbort(t *testing.T) {
+	repo := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	run(repo, "init", "-b", "main")
+	run(repo, "config", "user.email", "test@example.com")
+	run(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "initial")
+
+	wt := filepath.Join(t.TempDir(), "wt-conflict")
+	actualWT, branch, err := EnsureWorktree(repo, "main", wt, "t_conflict")
+	if err != nil {
+		t.Fatalf("EnsureWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(actualWT, "file.txt"), []byte("from-branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(actualWT, "add", ".")
+	run(actualWT, "commit", "-m", "branch change")
+
+	// Dirty main repo must be rejected cleanly.
+	if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MergeTaskBranch(repo, "main", actualWT, branch); err == nil {
+		t.Fatalf("expected error merging into dirty main repo")
+	}
+	if err := os.Remove(filepath.Join(repo, "dirty.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Conflicting commit on main must abort merge so main stays clean.
+	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("from-main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "main change")
+
+	if _, err := MergeTaskBranch(repo, "main", actualWT, branch); err == nil {
+		t.Fatalf("expected conflict error")
+	}
+	dirty, porcelain, err := HasUncommittedChanges(repo)
+	if err != nil {
+		t.Fatalf("HasUncommittedChanges: %v", err)
+	}
+	if dirty {
+		t.Fatalf("expected main repo to be clean after aborted merge, got:\n%s", porcelain)
+	}
+}

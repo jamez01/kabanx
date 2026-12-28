@@ -617,7 +617,8 @@ html, body {
   background: var(--surface-hover);
 }
 
-.card.status-blocked {
+.card.status-blocked,
+.card.status-failed {
   border-left: 3px solid var(--red);
 }
 

@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -280,5 +282,24 @@ func TestEffectiveToolsAndAppendRolePrompt(t *testing.T) {
 	p := eng.AppendRolePrompt("CORE PROMPT", store.RoleWorker)
 	if !strings.HasPrefix(p, "CORE PROMPT") || !strings.Contains(p, "Always run unit tests.") {
 		t.Fatalf("unexpected composed prompt: %q", p)
+	}
+}
+
+func TestLiveWriterKeepsTail(t *testing.T) {
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	w := &liveWriter{
+		mu:       &mu,
+		buf:      &buf,
+		maxBytes: 10,
+	}
+	_, _ = w.Write([]byte("012345"))
+	_, _ = w.Write([]byte("6789ab"))
+	if got := buf.String(); got != "23456789ab" {
+		t.Fatalf("expected tail %q, got %q", "23456789ab", got)
+	}
+	_, _ = w.Write([]byte("ABCDEFGHIJKLMNO"))
+	if got := buf.String(); got != "FGHIJKLMNO" {
+		t.Fatalf("expected tail %q after oversized write, got %q", "FGHIJKLMNO", got)
 	}
 }

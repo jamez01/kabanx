@@ -253,12 +253,11 @@ func SyncGlobalMCPConfigs(cfg store.MCPConfig, exePath, dbPath string) []MCPSync
 				res.Message = "Synced to " + p.MCPConfigPath
 			}
 		case IDAgy:
-			msg, err := RegisterMCP(IDAgy, exePath, dbPath)
-			if err != nil {
+			if err := SyncAgyMCPConfig(p.MCPConfigPath, cfg, exePath, dbPath); err != nil {
 				res.Error = err.Error()
 			} else {
 				res.Synced = true
-				res.Message = msg
+				res.Message = "Synced to " + p.MCPConfigPath
 			}
 		default:
 			res.Skipped = true
@@ -337,10 +336,60 @@ func loadJSONMap(path string) (map[string]any, error) {
 	return root, nil
 }
 
-// SyncGeminiMCPConfig merges kabanx-managed MCP servers into Gemini CLI's settings.json.
+func managedStatePath(configPath string) string {
+	return configPath + ".kabanx.managed.json"
+}
+
+func loadManagedIDs(configPath string) []string {
+	data, err := os.ReadFile(managedStatePath(configPath))
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return nil
+	}
+	return ids
+}
+
+func saveManagedIDs(configPath string, ids []string) error {
+	sort.Strings(ids)
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(managedStatePath(configPath), append(raw, '\n'), 0o600)
+}
+
+func mergeAndPruneManaged(configPath string, target map[string]any, desired map[string]any) []string {
+	for _, oldID := range loadManagedIDs(configPath) {
+		if _, keep := desired[oldID]; !keep {
+			delete(target, oldID)
+		}
+	}
+	ids := make([]string, 0, len(desired))
+	for id, entry := range desired {
+		target[id] = entry
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// SyncGeminiMCPConfig merges kabanx-managed MCP servers into Gemini CLI's settings.json,
+// pruning servers previously managed by kabanx that were disabled or removed.
 func SyncGeminiMCPConfig(path string, cfg store.MCPConfig, exePath, dbPath string) error {
+	return syncStandardJSONMCPConfig(path, "gemini config path unavailable", cfg, exePath, dbPath)
+}
+
+// SyncAgyMCPConfig merges kabanx-managed MCP servers into Antigravity's mcp_config.json,
+// pruning servers previously managed by kabanx that were disabled or removed.
+func SyncAgyMCPConfig(path string, cfg store.MCPConfig, exePath, dbPath string) error {
+	return syncStandardJSONMCPConfig(path, "antigravity config path unavailable", cfg, exePath, dbPath)
+}
+
+func syncStandardJSONMCPConfig(path, emptyErr string, cfg store.MCPConfig, exePath, dbPath string) error {
 	if path == "" {
-		return fmt.Errorf("gemini config path unavailable")
+		return fmt.Errorf("%s", emptyErr)
 	}
 	if err := backupOnce(path); err != nil {
 		return err
@@ -353,25 +402,32 @@ func SyncGeminiMCPConfig(path string, cfg store.MCPConfig, exePath, dbPath strin
 	if servers == nil {
 		servers = map[string]any{}
 	}
-	servers[store.BuiltinKabanx] = map[string]any{
-		"command": exePath,
-		"args":    []string{"mcp", "--db", dbPath},
+	desired := map[string]any{
+		store.BuiltinKabanx: map[string]any{
+			"command": exePath,
+			"args":    []string{"mcp", "--db", dbPath},
+		},
 	}
 	for _, srv := range effectiveGlobalServers(cfg) {
 		if srv.Builtin || srv.ID == store.BuiltinKabanx {
 			continue
 		}
-		servers[srv.ID] = standardMCPEntry(srv)
+		desired[srv.ID] = standardMCPEntry(srv)
 	}
+	managedIDs := mergeAndPruneManaged(path, servers, desired)
 	root["mcpServers"] = servers
 	raw, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(path, append(raw, '\n'), 0o600)
+	if err := writeFileAtomic(path, append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	return saveManagedIDs(path, managedIDs)
 }
 
-// SyncOpenCodeMCPConfig merges kabanx-managed MCP servers into OpenCode's opencode.json.
+// SyncOpenCodeMCPConfig merges kabanx-managed MCP servers into OpenCode's opencode.json,
+// pruning servers previously managed by kabanx that were disabled or removed.
 func SyncOpenCodeMCPConfig(path string, cfg store.MCPConfig, exePath, dbPath string) error {
 	if path == "" {
 		return fmt.Errorf("opencode config path unavailable")
@@ -387,15 +443,20 @@ func SyncOpenCodeMCPConfig(path string, cfg store.MCPConfig, exePath, dbPath str
 	if mcpMap == nil {
 		mcpMap = map[string]any{}
 	}
+	desired := make(map[string]any)
 	for _, srv := range effectiveGlobalServers(cfg) {
-		mcpMap[srv.ID] = openCodeMCPEntry(srv, exePath, dbPath)
+		desired[srv.ID] = openCodeMCPEntry(srv, exePath, dbPath)
 	}
+	managedIDs := mergeAndPruneManaged(path, mcpMap, desired)
 	root["mcp"] = mcpMap
 	raw, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(path, append(raw, '\n'), 0o600)
+	if err := writeFileAtomic(path, append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	return saveManagedIDs(path, managedIDs)
 }
 
 // SyncCodexMCPConfig updates a managed block in Codex's config.toml while preserving

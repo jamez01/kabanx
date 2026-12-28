@@ -64,3 +64,30 @@ func TestDBPathLegacyFileFallback(t *testing.T) {
 		t.Fatalf("when both exist, want %q, got %q", wantDefault, got)
 	}
 }
+
+func TestFindLatestTaskLog(t *testing.T) {
+	dir := t.TempDir()
+	touchFile(t, filepath.Join(dir, "t_abc123-attempt-1.log"))
+	touchFile(t, filepath.Join(dir, "t_abc123-attempt-2.log"))
+	touchFile(t, filepath.Join(dir, "t_abc123-attempt-10.log"))
+
+	got, err := FindLatestTaskLog(dir, "t_abc123")
+	if err != nil {
+		t.Fatalf("FindLatestTaskLog: %v", err)
+	}
+	want := filepath.Join(dir, "t_abc123-attempt-10.log")
+	if got != want {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+
+	for _, bad := range []string{"../escape", "t_*", "a/b", ""} {
+		if _, err := FindLatestTaskLog(dir, bad); err == nil {
+			t.Fatalf("expected error for invalid task ID %q", bad)
+		}
+	}
+
+	none, err := FindLatestTaskLog(dir, "t_missing")
+	if err != nil || none != "" {
+		t.Fatalf("expected empty result for missing task, got %q (err=%v)", none, err)
+	}
+}
