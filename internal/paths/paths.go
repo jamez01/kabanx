@@ -1,12 +1,48 @@
 package paths
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 )
+
+var validTaskIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+// FindLatestTaskLog validates taskID and returns the path of the attempt log file
+// with the highest integer attempt number, or ("", nil) if none exists.
+func FindLatestTaskLog(logsDir, taskID string) (string, error) {
+	if !validTaskIDRe.MatchString(taskID) {
+		return "", fmt.Errorf("invalid task ID %q", taskID)
+	}
+	prefix := taskID + "-attempt-"
+	matches, err := filepath.Glob(filepath.Join(logsDir, prefix+"*.log"))
+	if err != nil || len(matches) == 0 {
+		return "", err
+	}
+	bestPath := ""
+	bestAttempt := -1
+	for _, m := range matches {
+		base := filepath.Base(m)
+		if !strings.HasPrefix(base, prefix) || !strings.HasSuffix(base, ".log") {
+			continue
+		}
+		numStr := strings.TrimSuffix(strings.TrimPrefix(base, prefix), ".log")
+		attempt, nErr := strconv.Atoi(numStr)
+		if nErr != nil {
+			continue
+		}
+		if attempt > bestAttempt {
+			bestAttempt = attempt
+			bestPath = m
+		}
+	}
+	return bestPath, nil
+}
 
 // DataDir returns the platform-standard kabanx data directory.
 func DataDir() string {

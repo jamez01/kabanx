@@ -223,11 +223,18 @@ func MergeTaskBranch(repoPath, baseBranch, worktreePath, branch string) (string,
 		}
 	}
 
+	if dirty, porcelain, err := HasUncommittedChanges(repoPath); err != nil {
+		return "", fmt.Errorf("inspect main repo %s: %w", repoPath, err)
+	} else if dirty {
+		return "", fmt.Errorf("main repository has uncommitted changes; commit or stash them before merging:\n%s", porcelain)
+	}
+
 	if _, err := runGit(repoPath, "checkout", baseBranch); err != nil {
 		return "", err
 	}
 	out, err := runGit(repoPath, "merge", "--no-ff", branch, "-m", fmt.Sprintf("Merge %s into %s", branch, baseBranch))
 	if err != nil {
+		_, _ = runGit(repoPath, "merge", "--abort")
 		return "", err
 	}
 

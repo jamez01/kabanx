@@ -168,3 +168,50 @@ func TestSyncCodexTOMLManagedBlock(t *testing.T) {
 		t.Fatalf("expected both servers in managed block:\n%s", text)
 	}
 }
+
+func TestSyncManagedMCPPrunesRemovedServers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcp_config.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"user-own":{"command":"custom"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withCustom := store.MCPConfig{
+		Servers: []store.MCPServerConfig{
+			store.BuiltinKabanxMCP(),
+			{
+				ID:            "ctx",
+				Transport:     store.TransportStdio,
+				Command:       "npx",
+				Args:          []string{"-y", "ctx"},
+				EnabledWorker: true,
+			},
+		},
+	}
+	if err := SyncAgyMCPConfig(path, withCustom, "/bin/kabanx", "/tmp/k.db"); err != nil {
+		t.Fatalf("SyncAgyMCPConfig add: %v", err)
+	}
+	withoutCustom := store.MCPConfig{
+		Servers: []store.MCPServerConfig{store.BuiltinKabanxMCP()},
+	}
+	if err := SyncAgyMCPConfig(path, withoutCustom, "/bin/kabanx", "/tmp/k.db"); err != nil {
+		t.Fatalf("SyncAgyMCPConfig prune: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	servers := root["mcpServers"].(map[string]any)
+	if _, ok := servers["ctx"]; ok {
+		t.Fatalf("expected removed managed server ctx to be pruned, got %v", servers)
+	}
+	if _, ok := servers["user-own"]; !ok {
+		t.Fatalf("expected user-authored server preserved, got %v", servers)
+	}
+	if _, ok := servers["kabanx"]; !ok {
+		t.Fatalf("expected builtin kabanx preserved, got %v", servers)
+	}
+}

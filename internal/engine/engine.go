@@ -484,7 +484,7 @@ func (e *Engine) tick(ctx context.Context) {
 	var pickedIDs []string
 	var reasoning string
 	needManager := (autoTriage && len(activeTriage) > 0) || (len(readyTasks) > availableSlots && availableSlots > 0)
-	if needManager && claudePath != "" {
+	if needManager {
 		pickedIDs, reasoning = e.runManagerPass(ctx, claudePath, projects, activeTriage, readyTasks, runningTasks, blockedTasks, availableSlots)
 		// Re-fetch ready tasks in case manager promoted triage cards.
 		if refreshed, err := e.store.ListTasks("", store.StatusReady); err == nil {
@@ -753,13 +753,19 @@ Board state:
 	defer cancel()
 
 	aiCfg, _ := e.store.GetAIConfig()
-	mgrProvID := aiCfg.ManagerProvider
-	mgrBin := claudePath
-	if info, rErr := provider.ResolveWithPolicy(mgrProvID, aiCfg.WorkerProvider, aiCfg.DisabledProviderMap()); rErr == nil {
-		mgrBin = info.Path
-		mgrProvID = info.ID
-	} else {
-		mgrProvID = aiCfg.WorkerProvider
+	info, rErr := provider.ResolveWithPolicy(aiCfg.ManagerProvider, aiCfg.WorkerProvider, aiCfg.DisabledProviderMap())
+	if rErr != nil {
+		msg := fmt.Sprintf("Manager pass skipped (%v); using deterministic priority order", rErr)
+		_ = e.store.LogEvent(nil, "triage_decision", map[string]any{
+			"decision": "fallback",
+			"reason":   msg,
+		})
+		return nil, msg
+	}
+	mgrProvID := info.ID
+	mgrBin := info.Path
+	if mgrProvID == provider.IDClaude && claudePath != "" {
+		mgrBin = claudePath
 	}
 	mgrModel := ""
 	if mgrProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
@@ -851,14 +857,25 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 
 	writeLog("Starting worker for task %s (project=%s, attempt=%d/%d)", task.ID, proj.Slug, task.Attempts, task.MaxAttempts)
 
-	if claudePath == "" {
-		errMsg := "claude CLI not found in PATH or common install locations"
+	aiCfg, _ := e.store.GetAIConfig()
+	resolved, resolveErr := ResolveTaskAgent(task, aiCfg)
+	if resolveErr != nil {
+		errMsg := fmt.Sprintf("agent resolution failed: %v", resolveErr)
 		writeLog("ERROR: %s", errMsg)
 		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
 		if finalStatus == store.StatusBlocked {
 			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
 		}
 		return
+	}
+	workerProvID := resolved.Provider.ID
+	workerModel := resolved.Model
+	workerEffort := resolved.Effort
+	runBin := resolved.Provider.Path
+	provLabel := resolved.Provider.Name
+	hasCardOverride := task.AgentProvider != nil && strings.TrimSpace(*task.AgentProvider) != ""
+	if !hasCardOverride && workerProvID == provider.IDClaude && claudePath != "" {
+		runBin = claudePath
 	}
 
 	wtPath := paths.WorktreePath(proj.Slug, task.ID)
@@ -897,27 +914,6 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		task.ID, proj.Slug, task.ID, task.ID, task.ID, task.ID, task.ID,
 	)
 	prompt := e.AppendRolePrompt(basePrompt, store.RoleWorker)
-
-	aiCfg, _ := e.store.GetAIConfig()
-	resolved, resolveErr := ResolveTaskAgent(task, aiCfg)
-	if resolveErr != nil {
-		errMsg := fmt.Sprintf("agent resolution failed: %v", resolveErr)
-		writeLog("ERROR: %s", errMsg)
-		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)
-		if finalStatus == store.StatusBlocked {
-			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s: %s", proj.Slug, task.Title, errMsg))
-		}
-		return
-	}
-	workerProvID := resolved.Provider.ID
-	workerModel := resolved.Model
-	workerEffort := resolved.Effort
-	runBin := resolved.Provider.Path
-	provLabel := resolved.Provider.Name
-	hasCardOverride := task.AgentProvider != nil && strings.TrimSpace(*task.AgentProvider) != ""
-	if !hasCardOverride && workerProvID == provider.IDClaude && claudePath != "" {
-		runBin = claudePath
-	}
 
 	allowedTools := e.EffectiveAllowedTools(store.RoleWorker, proj.AllowedTools, task.ExtraAllowedTools)
 
@@ -961,7 +957,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		_, startErr := tm.StartCommand(term.CommandSpec{
 			TaskID:  task.ID,
 			Role:    term.RoleAgent,
-			Cwd:     wtPath,
+			Cwd:     actualWtPath,
 			Label:   provLabel,
 			IsAgent: true,
 			Bin:     runBin,
@@ -1001,7 +997,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 		})
 
 		cmd := exec.CommandContext(ctx, runBin, args...)
-		cmd.Dir = wtPath
+		cmd.Dir = actualWtPath
 		cmd.WaitDelay = 2 * time.Second
 		cmd.Stdout = streamOut
 		cmd.Stderr = streamErr
@@ -1086,12 +1082,16 @@ func (w *liveWriter) Write(p []byte) (int, error) {
 	if w.buf != nil {
 		if w.maxBytes <= 0 {
 			_, _ = w.buf.Write(p)
-		} else if rem := w.maxBytes - w.buf.Len(); rem > 0 {
-			if len(p) > rem {
-				_, _ = w.buf.Write(p[:rem])
-			} else {
-				_, _ = w.buf.Write(p)
-			}
+		} else if len(p) >= w.maxBytes {
+			w.buf.Reset()
+			_, _ = w.buf.Write(p[len(p)-w.maxBytes:])
+		} else if overflow := w.buf.Len() + len(p) - w.maxBytes; overflow > 0 {
+			tail := append([]byte(nil), w.buf.Bytes()[overflow:]...)
+			w.buf.Reset()
+			_, _ = w.buf.Write(tail)
+			_, _ = w.buf.Write(p)
+		} else {
+			_, _ = w.buf.Write(p)
 		}
 	}
 	if w.file != nil {

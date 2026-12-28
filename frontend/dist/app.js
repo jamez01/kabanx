@@ -7,6 +7,7 @@ const COLUMNS = [
   { id: 'waiting', label: 'Waiting on Others' },
   { id: 'review', label: 'Review' },
   { id: 'done', label: 'Done' },
+  { id: 'failed', label: 'Failed' },
   { id: 'ignored', label: 'Ignored' },
 ];
 
@@ -2412,7 +2413,7 @@ async function openOverviewModal() {
     // Always fetch full board (unfiltered) for the overview.
     const snap = await api().GetBoard('');
     const tasks = snap.tasks || [];
-    const counts = { triage: 0, todo: 0, ready: 0, running: 0, blocked: 0, waiting: 0, review: 0, done: 0 };
+    const counts = { triage: 0, todo: 0, ready: 0, running: 0, blocked: 0, waiting: 0, review: 0, failed: 0, done: 0 };
     for (const t of tasks) {
       if (counts[t.status] !== undefined) counts[t.status]++;
     }
@@ -2481,6 +2482,7 @@ async function openOverviewModal() {
       makeSection('Running Now', byStatus('running')),
       makeSection('Ready for Review', byStatus('review')),
       makeSection('Blocked — Needs Your Input', byStatus('blocked')),
+      makeSection('Failed', byStatus('failed')),
       makeSection('Waiting on Others', byStatus('waiting')),
       makeSection('Waiting in Triage (Needs Approval)', byStatus('triage')),
       makeSection('Queued Ready', byStatus('ready')),

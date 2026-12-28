@@ -8,8 +8,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -228,6 +226,17 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 		if strings.TrimSpace(args.Slug) == "" {
 			return map[string]string{"error": "slug is required"}, true
 		}
+		if proj, err := srv.store.GetProject(args.Slug); err == nil && proj != nil {
+			if tasks, tErr := srv.store.ListTasks(args.Slug, ""); tErr == nil {
+				for _, t := range tasks {
+					if t.WorktreePath != nil && *t.WorktreePath != "" {
+						if dirty, _, cErr := gitutil.HasUncommittedChanges(*t.WorktreePath); cErr == nil && !dirty {
+							_ = gitutil.RemoveWorktree(proj.RepoPath, *t.WorktreePath)
+						}
+					}
+				}
+			}
+		}
 		if err := srv.store.DeleteProject(args.Slug); err != nil {
 			return map[string]string{"error": err.Error()}, true
 		}
@@ -430,6 +439,13 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 		if strings.TrimSpace(args.TaskID) == "" {
 			return map[string]string{"error": "task_id is required"}, true
 		}
+		if detail, err := srv.store.GetTaskDetail(args.TaskID); err == nil && detail != nil {
+			if detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
+				if dirty, _, cErr := gitutil.HasUncommittedChanges(*detail.Task.WorktreePath); cErr == nil && !dirty {
+					_ = gitutil.RemoveWorktree(detail.Project.RepoPath, *detail.Task.WorktreePath)
+				}
+			}
+		}
 		if err := srv.store.DeleteTask(args.TaskID); err != nil {
 			return map[string]string{"error": err.Error()}, true
 		}
@@ -474,13 +490,13 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 		if err := json.Unmarshal(argsRaw, &args); err != nil {
 			return map[string]string{"error": err.Error()}, true
 		}
-		logsDir := paths.LogsDir()
-		matches, err := filepath.Glob(filepath.Join(logsDir, args.TaskID+"-attempt-*.log"))
-		if err != nil || len(matches) == 0 {
+		latest, err := paths.FindLatestTaskLog(paths.LogsDir(), args.TaskID)
+		if err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if latest == "" {
 			return map[string]any{"log": "", "note": "no worker log found"}, false
 		}
-		sort.Strings(matches)
-		latest := matches[len(matches)-1]
 		data, err := os.ReadFile(latest)
 		if err != nil {
 			return map[string]string{"error": err.Error()}, true

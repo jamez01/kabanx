@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -217,6 +216,16 @@ func (a *App) UpdateProject(slug string, in store.UpdateProjectInput) (*store.Pr
 }
 
 func (a *App) DeleteProject(slug string) error {
+	proj, _ := a.store.GetProject(slug)
+	tasks, _ := a.store.ListTasks(slug, "")
+	for _, t := range tasks {
+		a.engine.StopTaskSessions(t.ID)
+		if proj != nil && t.WorktreePath != nil && *t.WorktreePath != "" {
+			if dirty, _, err := gitutil.HasUncommittedChanges(*t.WorktreePath); err == nil && !dirty {
+				_ = gitutil.RemoveWorktree(proj.RepoPath, *t.WorktreePath)
+			}
+		}
+	}
 	if err := a.store.DeleteProject(slug); err != nil {
 		return err
 	}
@@ -339,6 +348,13 @@ func (a *App) AddTaskMessage(taskID, body string) error {
 }
 
 func (a *App) DeleteTask(taskID string) error {
+	detail, _ := a.store.GetTaskDetail(taskID)
+	a.engine.StopTaskSessions(taskID)
+	if detail != nil && detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
+		if dirty, _, err := gitutil.HasUncommittedChanges(*detail.Task.WorktreePath); err == nil && !dirty {
+			_ = gitutil.RemoveWorktree(detail.Project.RepoPath, *detail.Task.WorktreePath)
+		}
+	}
 	if err := a.store.DeleteTask(taskID); err != nil {
 		return err
 	}
@@ -358,13 +374,13 @@ func (a *App) GetTaskDiff(taskID string) (string, error) {
 }
 
 func (a *App) GetTaskLog(taskID string) (string, error) {
-	logsDir := paths.LogsDir()
-	matches, err := filepath.Glob(filepath.Join(logsDir, taskID+"-attempt-*.log"))
-	if err != nil || len(matches) == 0 {
+	latest, err := paths.FindLatestTaskLog(paths.LogsDir(), taskID)
+	if err != nil {
+		return "", err
+	}
+	if latest == "" {
 		return "", nil
 	}
-	sort.Strings(matches)
-	latest := matches[len(matches)-1]
 	data, err := os.ReadFile(latest)
 	if err != nil {
 		return "", err
