@@ -56,8 +56,11 @@ type Task struct {
 	RequestedTools    *string `json:"requested_tools,omitempty"`
 	AgentProvider     *string `json:"agent_provider,omitempty"`
 	AgentEffort       *string `json:"agent_effort,omitempty"`
-	Summary           *string `json:"summary,omitempty"`
-	BlockedReason     *string `json:"blocked_reason,omitempty"`
+	Summary           *string  `json:"summary,omitempty"`
+	BlockedReason     *string  `json:"blocked_reason,omitempty"`
+	TotalTokens       *int     `json:"total_tokens,omitempty"`
+	CostUSD           *float64 `json:"cost_usd,omitempty"`
+	DurationSec       *int     `json:"duration_sec,omitempty"`
 	Attempts      int     `json:"attempts"`
 	MaxAttempts   int     `json:"max_attempts"`
 	CreatedAt     int64   `json:"created_at"`
@@ -94,12 +97,13 @@ type ParentSummary struct {
 }
 
 type TaskDetail struct {
-	Task     Task           `json:"task"`
-	Project  Project        `json:"project"`
-	Parent   *ParentSummary `json:"parent,omitempty"`
-	Children []ChildSummary `json:"children"`
-	Messages []TaskMessage  `json:"messages"`
-	Events   []Event        `json:"events"`
+	Task      Task           `json:"task"`
+	Project   Project        `json:"project"`
+	Parent    *ParentSummary `json:"parent,omitempty"`
+	Children  []ChildSummary `json:"children"`
+	DependsOn []ChildSummary `json:"depends_on,omitempty"`
+	Messages  []TaskMessage  `json:"messages"`
+	Events    []Event        `json:"events"`
 }
 
 type CreateTaskInput struct {
@@ -159,9 +163,12 @@ func insertEventTx(tx *sql.Tx, taskID *string, kind string, payload any, ts int6
 func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var parentID, worktreePath, branch, prURL, extraTools, reqTools, agentProv, agentEffort, summary, blockedReason sql.NullString
+	var totalTokens, durationSec sql.NullInt64
+	var costUSD sql.NullFloat64
 	err := row.Scan(
 		&t.ID, &t.ProjectSlug, &parentID, &t.Title, &t.Body, &t.Assignee, &t.Status,
 		&t.Priority, &worktreePath, &branch, &prURL, &extraTools, &reqTools, &agentProv, &agentEffort, &summary, &blockedReason,
+		&totalTokens, &costUSD, &durationSec,
 		&t.Attempts, &t.MaxAttempts, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -197,10 +204,22 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	if blockedReason.Valid {
 		t.BlockedReason = &blockedReason.String
 	}
+	if totalTokens.Valid {
+		v := int(totalTokens.Int64)
+		t.TotalTokens = &v
+	}
+	if costUSD.Valid {
+		v := costUSD.Float64
+		t.CostUSD = &v
+	}
+	if durationSec.Valid {
+		v := int(durationSec.Int64)
+		t.DurationSec = &v
+	}
 	return &t, nil
 }
 
-const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, attempts, max_attempts, created_at, updated_at`
+const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, total_tokens, cost_usd, duration_sec, attempts, max_attempts, created_at, updated_at`
 
 func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 	projectSlug := strings.TrimSpace(in.ProjectSlug)
@@ -451,6 +470,10 @@ func (s *Store) GetTaskDetail(taskID string) (*TaskDetail, error) {
 		}
 	}
 
+	if deps, dErr := s.ListTaskDependencies(taskID); dErr == nil {
+		detail.DependsOn = deps
+	}
+
 	return detail, nil
 }
 
@@ -630,6 +653,12 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 					return nil, nil, err
 				}
 			}
+			depPromoted, dErr := promoteUnblockedDependentsTx(tx, taskID, now)
+			if dErr != nil {
+				err = dErr
+				return nil, nil, err
+			}
+			promotedIDs = append(promotedIDs, depPromoted...)
 		}
 	}
 
@@ -1046,6 +1075,20 @@ func (s *Store) ListEvents(limit int) ([]Event, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// RecordTaskUsage accumulates tokens, cost, and runtime duration onto a task.
+func (s *Store) RecordTaskUsage(taskID string, tokens int, costUSD float64, durationSec int) error {
+	_, err := s.db.Exec(
+		`UPDATE tasks SET
+			total_tokens = COALESCE(total_tokens, 0) + ?,
+			cost_usd = COALESCE(cost_usd, 0) + ?,
+			duration_sec = COALESCE(duration_sec, 0) + ?,
+			updated_at = ?
+		 WHERE id = ?`,
+		tokens, costUSD, durationSec, nowUnix(), taskID,
+	)
+	return err
 }
 
 // ResetTaskAttempts resets a task's attempt counter to 0 and records an event.

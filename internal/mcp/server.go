@@ -277,13 +277,14 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 
 	case "kanban_create":
 		var args struct {
-			ProjectSlug string  `json:"project_slug"`
-			Title       string  `json:"title"`
-			Body        string  `json:"body"`
-			Status      string  `json:"status"`
-			Assignee    string  `json:"assignee"`
-			ParentID    *string `json:"parent_id"`
-			Priority    int     `json:"priority"`
+			ProjectSlug string   `json:"project_slug"`
+			Title       string   `json:"title"`
+			Body        string   `json:"body"`
+			Status      string   `json:"status"`
+			Assignee    string   `json:"assignee"`
+			ParentID    *string  `json:"parent_id"`
+			Priority    int      `json:"priority"`
+			DependsOn   []string `json:"depends_on"`
 		}
 		if err := json.Unmarshal(argsRaw, &args); err != nil {
 			return map[string]string{"error": err.Error()}, true
@@ -319,6 +320,11 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 		})
 		if err != nil {
 			return map[string]string{"error": err.Error()}, true
+		}
+		for _, depID := range args.DependsOn {
+			if err := srv.store.AddTaskDependency(t.ID, depID); err != nil {
+				return map[string]string{"error": err.Error()}, true
+			}
 		}
 		return t, false
 
@@ -651,6 +657,7 @@ func toolDefinitions() []toolDef {
 					"status":       map[string]any{"type": "string", "description": "Optional initial status (triage, todo, ready)"},
 					"assignee":     map[string]any{"type": "string", "description": "Optional assignee (default: coder)"},
 					"parent_id":    map[string]any{"type": "string", "description": "Optional parent task ID"},
+					"depends_on":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional list of task IDs this task depends on"},
 					"priority":     map[string]any{"type": "integer", "description": "Priority 1 (highest) to 4 (lowest), default 2"},
 				},
 				"required": []string{"project_slug", "title", "body"},

@@ -14,6 +14,7 @@ type Project struct {
 	RepoPath     string `json:"repo_path"`
 	BaseBranch   string `json:"base_branch"`
 	AllowedTools string `json:"allowed_tools"`
+	VerifyCmd    string `json:"verify_cmd,omitempty"`
 	Active       bool   `json:"active"`
 	CreatedAt    int64  `json:"created_at"`
 }
@@ -24,6 +25,7 @@ type CreateProjectInput struct {
 	RepoPath     string `json:"repo_path"`
 	BaseBranch   string `json:"base_branch"`
 	AllowedTools string `json:"allowed_tools"`
+	VerifyCmd    string `json:"verify_cmd"`
 	Active       *bool  `json:"active"`
 }
 
@@ -31,6 +33,7 @@ type UpdateProjectInput struct {
 	Name         *string `json:"name"`
 	BaseBranch   *string `json:"base_branch"`
 	AllowedTools *string `json:"allowed_tools"`
+	VerifyCmd    *string `json:"verify_cmd"`
 	Active       *bool   `json:"active"`
 }
 
@@ -85,9 +88,9 @@ func (s *Store) CreateProject(in CreateProjectInput) (*Project, error) {
 	now := nowUnix()
 
 	_, err := s.db.Exec(
-		`INSERT INTO projects (slug, name, repo_path, base_branch, allowed_tools, active, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		slug, name, repoPath, baseBranch, allowedTools, activeInt, now,
+		`INSERT INTO projects (slug, name, repo_path, base_branch, allowed_tools, verify_cmd, active, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		slug, name, repoPath, baseBranch, allowedTools, strings.TrimSpace(in.VerifyCmd), activeInt, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert project: %w", err)
@@ -99,9 +102,9 @@ func (s *Store) GetProject(slug string) (*Project, error) {
 	var p Project
 	var activeInt int
 	err := s.db.QueryRow(
-		`SELECT slug, name, repo_path, base_branch, allowed_tools, active, created_at
+		`SELECT slug, name, repo_path, base_branch, allowed_tools, verify_cmd, active, created_at
 		 FROM projects WHERE slug = ?`, slug,
-	).Scan(&p.Slug, &p.Name, &p.RepoPath, &p.BaseBranch, &p.AllowedTools, &activeInt, &p.CreatedAt)
+	).Scan(&p.Slug, &p.Name, &p.RepoPath, &p.BaseBranch, &p.AllowedTools, &p.VerifyCmd, &activeInt, &p.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +113,7 @@ func (s *Store) GetProject(slug string) (*Project, error) {
 }
 
 func (s *Store) ListProjects(onlyActive bool) ([]Project, error) {
-	query := `SELECT slug, name, repo_path, base_branch, allowed_tools, active, created_at FROM projects`
+	query := `SELECT slug, name, repo_path, base_branch, allowed_tools, verify_cmd, active, created_at FROM projects`
 	if onlyActive {
 		query += ` WHERE active = 1`
 	}
@@ -126,7 +129,7 @@ func (s *Store) ListProjects(onlyActive bool) ([]Project, error) {
 	for rows.Next() {
 		var p Project
 		var activeInt int
-		if err := rows.Scan(&p.Slug, &p.Name, &p.RepoPath, &p.BaseBranch, &p.AllowedTools, &activeInt, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.Slug, &p.Name, &p.RepoPath, &p.BaseBranch, &p.AllowedTools, &p.VerifyCmd, &activeInt, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.Active = activeInt != 0
@@ -153,6 +156,9 @@ func (s *Store) UpdateProject(slug string, in UpdateProjectInput) (*Project, err
 		}
 		p.AllowedTools = tools
 	}
+	if in.VerifyCmd != nil {
+		p.VerifyCmd = strings.TrimSpace(*in.VerifyCmd)
+	}
 	if in.Active != nil {
 		p.Active = *in.Active
 	}
@@ -161,8 +167,8 @@ func (s *Store) UpdateProject(slug string, in UpdateProjectInput) (*Project, err
 		activeInt = 1
 	}
 	_, err = s.db.Exec(
-		`UPDATE projects SET name = ?, base_branch = ?, allowed_tools = ?, active = ? WHERE slug = ?`,
-		p.Name, p.BaseBranch, p.AllowedTools, activeInt, slug,
+		`UPDATE projects SET name = ?, base_branch = ?, allowed_tools = ?, verify_cmd = ?, active = ? WHERE slug = ?`,
+		p.Name, p.BaseBranch, p.AllowedTools, p.VerifyCmd, activeInt, slug,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update project: %w", err)

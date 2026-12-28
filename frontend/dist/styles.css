@@ -638,6 +638,27 @@ html, body {
   opacity: 0.72;
 }
 
+.card-select-cb {
+  margin-right: 4px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.bulk-bar.hidden {
+  display: none;
+}
+
 .card-top {
   display: flex;
   align-items: center;

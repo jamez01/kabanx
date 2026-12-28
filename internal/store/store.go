@@ -82,6 +82,7 @@ func (s *Store) migrate() error {
 			repo_path TEXT NOT NULL UNIQUE,
 			base_branch TEXT NOT NULL DEFAULT 'main',
 			allowed_tools TEXT NOT NULL DEFAULT 'Read,Edit,Write,Grep,Glob,mcp__kabanx__*,Bash(git diff *),Bash(git status *)',
+			verify_cmd TEXT NOT NULL DEFAULT '',
 			active INTEGER NOT NULL DEFAULT 1,
 			created_at INTEGER NOT NULL
 		);`,
@@ -103,6 +104,9 @@ func (s *Store) migrate() error {
 			agent_effort TEXT,
 			summary TEXT,
 			blocked_reason TEXT,
+			total_tokens INTEGER,
+			cost_usd REAL,
+			duration_sec INTEGER,
 			attempts INTEGER NOT NULL DEFAULT 0,
 			max_attempts INTEGER NOT NULL DEFAULT 3,
 			created_at INTEGER NOT NULL,
@@ -133,6 +137,12 @@ func (s *Store) migrate() error {
 			value TEXT NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS task_dependencies (
+			task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			depends_on_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+			PRIMARY KEY (task_id, depends_on_id)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_task_deps_dep ON task_dependencies(depends_on_id);`,
 	}
 
 	tx, err := s.db.Begin()
@@ -153,7 +163,38 @@ func (s *Store) migrate() error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	return s.ensureColumns()
+}
+
+func (s *Store) ensureColumns() error {
+	if err := s.ensureProjectColumns(); err != nil {
+		return err
+	}
 	return s.ensureTaskColumns()
+}
+
+func (s *Store) ensureProjectColumns() error {
+	existing := make(map[string]bool)
+	rows, err := s.db.Query(`PRAGMA table_info(projects);`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			existing[name] = true
+		}
+	}
+	if !existing["verify_cmd"] {
+		if _, err := s.db.Exec(`ALTER TABLE projects ADD COLUMN verify_cmd TEXT NOT NULL DEFAULT '';`); err != nil {
+			return fmt.Errorf("add column verify_cmd: %w", err)
+		}
+	}
+	return nil
 }
 
 // ensureTaskColumns adds newer columns safely on existing databases.
@@ -167,6 +208,9 @@ func (s *Store) ensureTaskColumns() error {
 		{"requested_tools", `ALTER TABLE tasks ADD COLUMN requested_tools TEXT;`},
 		{"agent_provider", `ALTER TABLE tasks ADD COLUMN agent_provider TEXT;`},
 		{"agent_effort", `ALTER TABLE tasks ADD COLUMN agent_effort TEXT;`},
+		{"total_tokens", `ALTER TABLE tasks ADD COLUMN total_tokens INTEGER;`},
+		{"cost_usd", `ALTER TABLE tasks ADD COLUMN cost_usd REAL;`},
+		{"duration_sec", `ALTER TABLE tasks ADD COLUMN duration_sec INTEGER;`},
 	}
 	existing := make(map[string]bool)
 	rows, err := s.db.Query(`PRAGMA table_info(tasks);`)
@@ -238,6 +282,9 @@ func (s *Store) ensureStatusCheck() error {
 			agent_effort TEXT,
 			summary TEXT,
 			blocked_reason TEXT,
+			total_tokens INTEGER,
+			cost_usd REAL,
+			duration_sec INTEGER,
 			attempts INTEGER NOT NULL DEFAULT 0,
 			max_attempts INTEGER NOT NULL DEFAULT 3,
 			created_at INTEGER NOT NULL,
