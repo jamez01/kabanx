@@ -1,12 +1,15 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const keyDiscoveryConfig = "discovery_config"
@@ -537,4 +540,174 @@ func (s *Store) SavePromptConfig(cfg PromptConfig) error {
 		return err
 	}
 	return s.SetSetting(keyPromptConfig, string(raw))
+}
+
+// --- Multiple Sync Schedules ---
+
+const (
+	keySyncScheduleConfig = "sync_schedule_config"
+
+	SyncScheduleOff   = "off"
+	SyncSchedule30m   = "30m"
+	SyncSchedule1h    = "1h"
+	SyncSchedule2h    = "2h"
+	SyncSchedule4h    = "4h"
+	SyncScheduleDaily = "daily"
+)
+
+type CustomSyncItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Schedule  string `json:"schedule"` // "off", "30m", "1h", "2h", "4h", "daily"
+	Prompt    string `json:"prompt"`
+	LastRunAt int64  `json:"last_run_at,omitempty"`
+}
+
+type SyncScheduleConfig struct {
+	LocalSync       string           `json:"local_sync"`
+	QuickGitHubSync string           `json:"quick_github_sync"`
+	FullGitHubSync  string           `json:"full_github_sync"`
+	LastLocalRunAt  int64            `json:"last_local_run_at,omitempty"`
+	LastQuickRunAt  int64            `json:"last_quick_run_at,omitempty"`
+	LastFullRunAt   int64            `json:"last_full_run_at,omitempty"`
+	CustomSyncs     []CustomSyncItem `json:"custom_syncs"`
+}
+
+func DefaultSyncScheduleConfig() SyncScheduleConfig {
+	return SyncScheduleConfig{
+		LocalSync:       SyncSchedule30m,
+		QuickGitHubSync: SyncSchedule1h,
+		FullGitHubSync:  SyncScheduleDaily,
+		CustomSyncs:     []CustomSyncItem{},
+	}
+}
+
+func IsValidSyncSchedule(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case SyncScheduleOff, SyncSchedule30m, SyncSchedule1h, SyncSchedule2h, SyncSchedule4h, SyncScheduleDaily:
+		return true
+	default:
+		return false
+	}
+}
+
+func SyncIntervalDuration(mode string) (time.Duration, bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case SyncSchedule30m:
+		return 30 * time.Minute, true
+	case SyncSchedule1h:
+		return time.Hour, true
+	case SyncSchedule2h:
+		return 2 * time.Hour, true
+	case SyncSchedule4h:
+		return 4 * time.Hour, true
+	case SyncScheduleDaily:
+		return 24 * time.Hour, true
+	default:
+		return 0, false
+	}
+}
+
+func NormalizeSyncScheduleConfig(cfg SyncScheduleConfig) SyncScheduleConfig {
+	defs := DefaultSyncScheduleConfig()
+	cfg.LocalSync = strings.ToLower(strings.TrimSpace(cfg.LocalSync))
+	if !IsValidSyncSchedule(cfg.LocalSync) {
+		cfg.LocalSync = defs.LocalSync
+	}
+	cfg.QuickGitHubSync = strings.ToLower(strings.TrimSpace(cfg.QuickGitHubSync))
+	if !IsValidSyncSchedule(cfg.QuickGitHubSync) {
+		cfg.QuickGitHubSync = defs.QuickGitHubSync
+	}
+	cfg.FullGitHubSync = strings.ToLower(strings.TrimSpace(cfg.FullGitHubSync))
+	if !IsValidSyncSchedule(cfg.FullGitHubSync) {
+		cfg.FullGitHubSync = defs.FullGitHubSync
+	}
+	if cfg.CustomSyncs == nil {
+		cfg.CustomSyncs = []CustomSyncItem{}
+	}
+	seen := make(map[string]bool, len(cfg.CustomSyncs))
+	cleaned := make([]CustomSyncItem, 0, len(cfg.CustomSyncs))
+	for _, item := range cfg.CustomSyncs {
+		item.ID = strings.TrimSpace(item.ID)
+		item.Name = strings.TrimSpace(item.Name)
+		item.Prompt = strings.TrimSpace(item.Prompt)
+		item.Schedule = strings.ToLower(strings.TrimSpace(item.Schedule))
+		if item.ID == "" {
+			if item.Name != "" {
+				item.ID = generateSyncID()
+			} else {
+				continue
+			}
+		}
+		if seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		if item.Name == "" {
+			item.Name = item.ID
+		}
+		if !IsValidSyncSchedule(item.Schedule) {
+			item.Schedule = SyncScheduleOff
+		}
+		cleaned = append(cleaned, item)
+	}
+	cfg.CustomSyncs = cleaned
+	return cfg
+}
+
+func generateSyncID() string {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("sync_%d", time.Now().UnixNano())
+	}
+	return "sync_" + hex.EncodeToString(b)
+}
+
+func (s *Store) GetSyncScheduleConfig() (SyncScheduleConfig, error) {
+	cfg := DefaultSyncScheduleConfig()
+	raw, ok, err := s.GetSetting(keySyncScheduleConfig)
+	if err != nil || !ok {
+		return cfg, err
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return DefaultSyncScheduleConfig(), nil
+	}
+	return NormalizeSyncScheduleConfig(cfg), nil
+}
+
+func (s *Store) SaveSyncScheduleConfig(cfg SyncScheduleConfig) error {
+	cfg = NormalizeSyncScheduleConfig(cfg)
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(keySyncScheduleConfig, string(raw))
+}
+
+func (s *Store) MarkSyncCompleted(mode, customID string, completedAt int64) error {
+	cfg, err := s.GetSyncScheduleConfig()
+	if err != nil {
+		return err
+	}
+	if completedAt <= 0 {
+		completedAt = nowUnix()
+	}
+	switch mode {
+	case "local":
+		cfg.LastLocalRunAt = completedAt
+	case "github":
+		cfg.LastQuickRunAt = completedAt
+	case "full":
+		cfg.LastFullRunAt = completedAt
+	case "custom":
+		for i := range cfg.CustomSyncs {
+			if cfg.CustomSyncs[i].ID == customID {
+				cfg.CustomSyncs[i].LastRunAt = completedAt
+				break
+			}
+		}
+	default:
+		return nil
+	}
+	return s.SaveSyncScheduleConfig(cfg)
 }

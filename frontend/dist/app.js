@@ -1804,7 +1804,144 @@ let settingsState = {
   editingMCPIdx: -1,
   defaultPerms: { worker: '', manager: '', discovery: '' },
   defaultPrompts: { worker: '', manager: '', discovery: '' },
+  syncSchedule: {
+    local_sync: '30m',
+    quick_github_sync: '1h',
+    full_github_sync: 'daily',
+    last_local_run_at: 0,
+    last_quick_run_at: 0,
+    last_full_run_at: 0,
+    custom_syncs: [],
+  },
+  editingSyncIdx: -1,
 };
+
+function formatSyncLastRun(ts) {
+  if (!ts) return 'Last run: Never';
+  return `Last run: ${new Date(ts * 1000).toLocaleString()}`;
+}
+
+function renderCustomSyncsList() {
+  const listEl = document.getElementById('set-sync-custom-list');
+  if (!listEl) return;
+  const items = settingsState.syncSchedule.custom_syncs || [];
+  listEl.innerHTML = '';
+  if (items.length === 0) {
+    listEl.innerHTML = '<div class="dir-empty">No additional LLM prompt syncs configured.</div>';
+    return;
+  }
+  const scheduleOpts = [
+    ['off', 'Off'],
+    ['30m', '30 minutes'],
+    ['1h', '1 hour'],
+    ['2h', '2 hours'],
+    ['4h', '4 hours'],
+    ['daily', 'Daily'],
+  ];
+  items.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 'dir-item';
+    row.style.cssText = 'align-items:center; gap:10px; flex-wrap:wrap;';
+    const preview = (item.prompt || '').replace(/\s+/g, ' ').trim();
+    const shortPreview = preview.length > 90 ? preview.slice(0, 90) + '...' : preview;
+    const optsHtml = scheduleOpts.map(([val, lbl]) =>
+      `<option value="${val}" ${item.schedule === val ? 'selected' : ''}>${lbl}</option>`
+    ).join('');
+    row.innerHTML = `
+      <div style="flex:1; min-width:200px;">
+        <strong>${esc(item.name || item.id)}</strong>
+        <div class="meta-text">${esc(shortPreview || 'No prompt configured')}</div>
+        <div class="meta-text">${esc(formatSyncLastRun(item.last_run_at))}</div>
+      </div>
+      <div class="actions-row" style="align-items:center;">
+        <select data-sync-sched="${idx}">${optsHtml}</select>
+        <button type="button" class="btn btn-secondary btn-sm" data-sync-run="${idx}">Run Now</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-sync-edit="${idx}">Edit</button>
+        <button type="button" class="btn btn-danger btn-sm" data-sync-del="${idx}">Delete</button>
+      </div>
+    `;
+    row.querySelector('[data-sync-sched]').onchange = (e) => {
+      settingsState.syncSchedule.custom_syncs[idx].schedule = e.target.value;
+    };
+    row.querySelector('[data-sync-run]').onclick = async () => {
+      try {
+        await api().SaveDiscoveryConfig(collectDiscoverCfg());
+        await api().SaveSyncScheduleConfig(collectSyncScheduleCfg());
+        await api().StartCustomSync(item.id);
+        toast(`Started custom sync: ${item.name}`, 'ok');
+      } catch (err) {
+        toast(`Custom sync failed: ${err}`, 'error');
+      }
+    };
+    row.querySelector('[data-sync-edit]').onclick = () => openCustomSyncEditor(idx);
+    row.querySelector('[data-sync-del]').onclick = () => {
+      settingsState.syncSchedule.custom_syncs.splice(idx, 1);
+      renderCustomSyncsList();
+    };
+    listEl.appendChild(row);
+  });
+}
+
+function openCustomSyncEditor(idx) {
+  settingsState.editingSyncIdx = idx;
+  const editor = document.getElementById('set-sync-custom-editor');
+  const titleEl = document.getElementById('set-sync-editor-title');
+  const isEdit = idx >= 0 && settingsState.syncSchedule.custom_syncs[idx];
+  const item = isEdit
+    ? settingsState.syncSchedule.custom_syncs[idx]
+    : { id: '', name: '', schedule: '4h', prompt: '', last_run_at: 0 };
+  titleEl.textContent = isEdit ? `Edit Custom Sync: ${item.name}` : 'Add Custom Sync';
+  document.getElementById('sync-ed-name').value = item.name || '';
+  document.getElementById('sync-ed-schedule').value = item.schedule || '4h';
+  document.getElementById('sync-ed-prompt').value = item.prompt || '';
+  editor.classList.remove('hidden');
+}
+
+function applyCustomSyncEditor() {
+  const name = document.getElementById('sync-ed-name').value.trim();
+  const schedule = document.getElementById('sync-ed-schedule').value || 'off';
+  const prompt = document.getElementById('sync-ed-prompt').value.trim();
+  if (!name) {
+    toast('Custom sync name is required', 'error');
+    return;
+  }
+  if (!prompt) {
+    toast('Custom sync prompt is required', 'error');
+    return;
+  }
+  if (settingsState.editingSyncIdx >= 0 && settingsState.syncSchedule.custom_syncs[settingsState.editingSyncIdx]) {
+    const existing = settingsState.syncSchedule.custom_syncs[settingsState.editingSyncIdx];
+    settingsState.syncSchedule.custom_syncs[settingsState.editingSyncIdx] = {
+      ...existing,
+      name,
+      schedule,
+      prompt,
+    };
+  } else {
+    const id = 'sync_' + Math.random().toString(36).slice(2, 10);
+    settingsState.syncSchedule.custom_syncs.push({
+      id,
+      name,
+      schedule,
+      prompt,
+      last_run_at: 0,
+    });
+  }
+  document.getElementById('set-sync-custom-editor').classList.add('hidden');
+  renderCustomSyncsList();
+}
+
+function collectSyncScheduleCfg() {
+  return {
+    local_sync: document.getElementById('set-sync-local').value || '30m',
+    quick_github_sync: document.getElementById('set-sync-quick-gh').value || '1h',
+    full_github_sync: document.getElementById('set-sync-full-gh').value || 'daily',
+    last_local_run_at: settingsState.syncSchedule.last_local_run_at || 0,
+    last_quick_run_at: settingsState.syncSchedule.last_quick_run_at || 0,
+    last_full_run_at: settingsState.syncSchedule.last_full_run_at || 0,
+    custom_syncs: (settingsState.syncSchedule.custom_syncs || []).map(item => ({ ...item })),
+  };
+}
 
 function renderSettingsAgentsList() {
   const listEl = document.getElementById('set-agents-list');
@@ -2078,7 +2215,7 @@ function applyMCPEditor() {
 
 async function openSettingsModal() {
   try {
-    const [diag, providers, aiCfg, perms, defPerms, mcpCfg, prompts, defPrompts, coreW, coreM, coreD] = await Promise.all([
+    const [diag, providers, aiCfg, perms, defPerms, mcpCfg, prompts, defPrompts, coreW, coreM, coreD, syncCfg, discCfg] = await Promise.all([
       api().GetDiagnostics(),
       api().ListAIProviders(),
       api().GetAIConfig(),
@@ -2090,11 +2227,57 @@ async function openSettingsModal() {
       api().GetCorePromptPreview('worker'),
       api().GetCorePromptPreview('manager'),
       api().GetCorePromptPreview('discovery'),
+      api().GetSyncScheduleConfig(),
+      api().GetDiscoveryConfig(),
     ]);
 
     settingsState.defaultPerms = defPerms || { worker: '', manager: '', discovery: '' };
     settingsState.defaultPrompts = defPrompts || { worker: '', manager: '', discovery: '' };
     settingsState.mcpServers = (mcpCfg && Array.isArray(mcpCfg.servers) ? mcpCfg.servers : []).map(s => ({ ...s }));
+    settingsState.syncSchedule = {
+      local_sync: (syncCfg && syncCfg.local_sync) || '30m',
+      quick_github_sync: (syncCfg && syncCfg.quick_github_sync) || '1h',
+      full_github_sync: (syncCfg && syncCfg.full_github_sync) || 'daily',
+      last_local_run_at: (syncCfg && syncCfg.last_local_run_at) || 0,
+      last_quick_run_at: (syncCfg && syncCfg.last_quick_run_at) || 0,
+      last_full_run_at: (syncCfg && syncCfg.last_full_run_at) || 0,
+      custom_syncs: (syncCfg && Array.isArray(syncCfg.custom_syncs) ? syncCfg.custom_syncs : []).map(item => ({ ...item })),
+    };
+    discoverCfg = {
+      workspace_dirs: (discCfg && discCfg.workspace_dirs) || [],
+      docs_dirs: (discCfg && discCfg.docs_dirs) || [],
+      include_github: !discCfg || discCfg.include_github !== false,
+      include_claude_md: !discCfg || discCfg.include_claude_md !== false,
+      prompt: (discCfg && discCfg.prompt) || '',
+      default_status: (discCfg && discCfg.default_status) || 'triage',
+      schedule_mode: (discCfg && discCfg.schedule_mode) || 'off',
+      schedule_quick_gh: !discCfg || discCfg.schedule_quick_gh !== false,
+      auto_triage: !!(discCfg && discCfg.auto_triage),
+      last_run_at: (discCfg && discCfg.last_run_at) || 0,
+    };
+
+    // Discovery / Sync
+    document.getElementById('disc-prompt').value = discoverCfg.prompt;
+    document.getElementById('disc-github').checked = discoverCfg.include_github;
+    document.getElementById('disc-claude-md').checked = discoverCfg.include_claude_md;
+    document.getElementById('disc-default-status').value = discoverCfg.default_status;
+    document.getElementById('disc-auto-triage').checked = discoverCfg.auto_triage;
+    const lastEl = document.getElementById('disc-last-run');
+    if (discoverCfg.last_run_at) {
+      lastEl.innerHTML = `Last successful sync: ${fmtTimeHtml(discoverCfg.last_run_at)}`;
+    } else {
+      lastEl.textContent = 'No sync completed yet.';
+    }
+    renderDiscoverDirs();
+    document.getElementById('set-sync-local').value = settingsState.syncSchedule.local_sync;
+    document.getElementById('set-sync-quick-gh').value = settingsState.syncSchedule.quick_github_sync;
+    document.getElementById('set-sync-full-gh').value = settingsState.syncSchedule.full_github_sync;
+    document.getElementById('set-sync-local-last').textContent = formatSyncLastRun(settingsState.syncSchedule.last_local_run_at);
+    document.getElementById('set-sync-quick-last').textContent = formatSyncLastRun(settingsState.syncSchedule.last_quick_run_at);
+    document.getElementById('set-sync-full-last').textContent = formatSyncLastRun(settingsState.syncSchedule.last_full_run_at);
+    document.getElementById('set-sync-custom-editor').classList.add('hidden');
+    renderCustomSyncsList();
+    await updateDiscoverStatusUI();
 
     // General
     document.getElementById('set-max-workers').value = diag.max_workers || 3;
@@ -2217,8 +2400,8 @@ function collectDiscoverCfg() {
     include_claude_md: document.getElementById('disc-claude-md').checked,
     prompt: document.getElementById('disc-prompt').value,
     default_status: document.getElementById('disc-default-status').value,
-    schedule_mode: document.getElementById('disc-schedule-mode').value,
-    schedule_quick_gh: document.getElementById('disc-schedule-quick').checked,
+    schedule_mode: discoverCfg.schedule_mode || 'off',
+    schedule_quick_gh: discoverCfg.schedule_quick_gh !== false,
     auto_triage: document.getElementById('disc-auto-triage').checked,
     last_run_at: discoverCfg.last_run_at || 0,
   };
@@ -2324,58 +2507,40 @@ async function openOverviewModal() {
   }
 }
 
-async function openDiscoverModal() {
-  try {
-    const cfg = await api().GetDiscoveryConfig();
-    discoverCfg = {
-      workspace_dirs: cfg.workspace_dirs || [],
-      docs_dirs: cfg.docs_dirs || [],
-      include_github: cfg.include_github !== false,
-      include_claude_md: cfg.include_claude_md !== false,
-      prompt: cfg.prompt || '',
-      default_status: cfg.default_status || 'triage',
-      schedule_mode: cfg.schedule_mode || 'off',
-      schedule_quick_gh: cfg.schedule_quick_gh !== false,
-      auto_triage: !!cfg.auto_triage,
-      last_run_at: cfg.last_run_at || 0,
-    };
-    document.getElementById('disc-prompt').value = discoverCfg.prompt;
-    document.getElementById('disc-github').checked = discoverCfg.include_github;
-    document.getElementById('disc-claude-md').checked = discoverCfg.include_claude_md;
-    document.getElementById('disc-default-status').value = discoverCfg.default_status;
-    document.getElementById('disc-schedule-mode').value = discoverCfg.schedule_mode;
-    document.getElementById('disc-schedule-quick').checked = discoverCfg.schedule_quick_gh;
-    document.getElementById('disc-auto-triage').checked = discoverCfg.auto_triage;
-    const lastEl = document.getElementById('disc-last-run');
-    if (discoverCfg.last_run_at) {
-      lastEl.innerHTML = `Last successful sync: ${fmtTimeHtml(discoverCfg.last_run_at)}`;
-    } else {
-      lastEl.textContent = 'No sync completed yet.';
-    }
-    renderDiscoverDirs();
-    await updateDiscoverStatusUI();
-    document.getElementById('discover-modal').classList.remove('hidden');
-  } catch (err) {
-    toast(`Failed to open Discover: ${err}`, 'error');
-  }
-}
-
 async function updateDiscoverStatusUI() {
   if (!api()) return;
   try {
     const st = await api().GetDiscoveryStatus();
     const bar = document.getElementById('disc-status-bar');
-    const runBtn = document.getElementById('btn-run-discover');
     const cancelBtn = document.getElementById('btn-cancel-discover');
-    runBtn.disabled = !!st.running;
-    cancelBtn.classList.toggle('hidden', !st.running);
-    if (st.running || st.message || st.error) {
-      bar.classList.remove('hidden');
-      bar.innerHTML = st.error
-        ? `<span style="color:var(--red)"><strong>Error:</strong> ${esc(st.error)}</span>`
-        : `<strong>${st.running ? 'Running...' : 'Status:'}</strong> ${esc(st.message || '')}`;
-    } else {
-      bar.classList.add('hidden');
+    if (cancelBtn) cancelBtn.classList.toggle('hidden', !st.running);
+    ['btn-run-sync-local', 'btn-run-sync-quick', 'btn-run-sync-full'].forEach(id => {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = !!st.running;
+    });
+    if (bar) {
+      if (st.running || st.message || st.error) {
+        bar.classList.remove('hidden');
+        bar.innerHTML = st.error
+          ? `<span style="color:var(--red)"><strong>Error:</strong> ${esc(st.error)}</span>`
+          : `<strong>${st.running ? 'Running...' : 'Status:'}</strong> ${esc(st.message || '')}`;
+      } else {
+        bar.classList.add('hidden');
+      }
+    }
+    if (!st.running && !document.getElementById('settings-modal').classList.contains('hidden')) {
+      const syncCfg = await api().GetSyncScheduleConfig();
+      if (syncCfg) {
+        settingsState.syncSchedule.last_local_run_at = syncCfg.last_local_run_at || 0;
+        settingsState.syncSchedule.last_quick_run_at = syncCfg.last_quick_run_at || 0;
+        settingsState.syncSchedule.last_full_run_at = syncCfg.last_full_run_at || 0;
+        const locEl = document.getElementById('set-sync-local-last');
+        const qkEl = document.getElementById('set-sync-quick-last');
+        const flEl = document.getElementById('set-sync-full-last');
+        if (locEl) locEl.textContent = formatSyncLastRun(settingsState.syncSchedule.last_local_run_at);
+        if (qkEl) qkEl.textContent = formatSyncLastRun(settingsState.syncSchedule.last_quick_run_at);
+        if (flEl) flEl.textContent = formatSyncLastRun(settingsState.syncSchedule.last_full_run_at);
+      }
     }
   } catch {}
 }
@@ -2521,7 +2686,6 @@ function bindEvents() {
     toast('Manager tick triggered', 'ok');
   };
   document.getElementById('btn-overview').onclick = openOverviewModal;
-  document.getElementById('btn-discover').onclick = openDiscoverModal;
   document.getElementById('btn-new-task').onclick = openCreateTaskModal;
   document.getElementById('btn-add-repo').onclick = () => openRepoModal();
   document.getElementById('btn-activity').onclick = () => {
@@ -2939,6 +3103,8 @@ function bindEvents() {
         manager: document.getElementById('set-prompt-manager').value,
         discovery: document.getElementById('set-prompt-discovery').value,
       });
+      await api().SaveDiscoveryConfig(collectDiscoverCfg());
+      await api().SaveSyncScheduleConfig(collectSyncScheduleCfg());
       const syncResults = await api().SaveMCPConfig({
         servers: settingsState.mcpServers,
       });
@@ -2966,7 +3132,45 @@ function bindEvents() {
     }
   };
 
-  // Discover Work
+  // Sync Schedules tab
+  document.getElementById('btn-sync-custom-add').onclick = () => openCustomSyncEditor(-1);
+  document.getElementById('btn-sync-custom-cancel').onclick = () => {
+    document.getElementById('set-sync-custom-editor').classList.add('hidden');
+  };
+  document.getElementById('btn-sync-custom-apply').onclick = () => applyCustomSyncEditor();
+  document.getElementById('btn-run-sync-local').onclick = async () => {
+    try {
+      await api().SaveDiscoveryConfig(collectDiscoverCfg());
+      await api().StartLocalSync();
+      toast('Local Sync started', 'ok');
+      updateDiscoverStatusUI();
+    } catch (err) {
+      toast(`Local Sync failed: ${err}`, 'error');
+    }
+  };
+  document.getElementById('btn-run-sync-quick').onclick = async () => {
+    try {
+      await api().SaveDiscoveryConfig(collectDiscoverCfg());
+      await api().StartQuickGitHubSync();
+      toast('Quick GitHub Sync started', 'ok');
+      updateDiscoverStatusUI();
+    } catch (err) {
+      toast(`Quick GitHub Sync failed: ${err}`, 'error');
+    }
+  };
+  document.getElementById('btn-run-sync-full').onclick = async () => {
+    try {
+      const cfg = collectDiscoverCfg();
+      await api().SaveDiscoveryConfig(cfg);
+      await api().StartDiscovery(cfg);
+      toast('Full GitHub Sync started', 'ok');
+      updateDiscoverStatusUI();
+    } catch (err) {
+      toast(`Full GitHub Sync failed: ${err}`, 'error');
+    }
+  };
+
+  // Discovery sources & logs (in Settings -> Discovery / Sync tab)
   document.getElementById('btn-add-ws-dir').onclick = async () => {
     try {
       const dir = await api().PickFolder();
@@ -2987,25 +3191,6 @@ function bindEvents() {
       }
     } catch (err) {
       toast(`Folder dialog error: ${err}`, 'error');
-    }
-  };
-  document.getElementById('btn-save-discover').onclick = async () => {
-    try {
-      await api().SaveDiscoveryConfig(collectDiscoverCfg());
-      toast('Discovery config saved', 'ok');
-    } catch (err) {
-      toast(`Save failed: ${err}`, 'error');
-    }
-  };
-  document.getElementById('btn-run-discover').onclick = async () => {
-    try {
-      const cfg = collectDiscoverCfg();
-      await api().SaveDiscoveryConfig(cfg);
-      await api().StartDiscovery(cfg);
-      toast('Discovery started — scanning sources...', 'ok');
-      updateDiscoverStatusUI();
-    } catch (err) {
-      toast(`Discovery failed: ${err}`, 'error');
     }
   };
   document.getElementById('btn-cancel-discover').onclick = async () => {
@@ -3056,16 +3241,6 @@ function bindEvents() {
     } finally {
       btn.disabled = false;
       btn.textContent = 'Generate AI Brief';
-    }
-  };
-
-  document.getElementById('btn-run-quick-gh').onclick = async () => {
-    try {
-      await api().StartQuickGitHubSync();
-      toast('Quick GitHub sync started...', 'ok');
-      updateDiscoverStatusUI();
-    } catch (err) {
-      toast(`Quick sync failed: ${err}`, 'error');
     }
   };
 }
