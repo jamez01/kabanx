@@ -178,6 +178,7 @@
               <button id="btn-save-task" class="btn btn-primary">Save Changes</button>
               <button id="btn-stop-worker" class="btn btn-danger hidden">Stop Worker</button>
               <button id="btn-approve-done" class="btn btn-secondary hidden">Mark Done</button>
+              <button id="btn-reset-attempts" class="btn btn-secondary hidden" title="Reset attempt counter to 0">Reset Attempts</button>
               <button id="btn-move-waiting" class="btn btn-secondary hidden" title="Move to Waiting on Others">Waiting on Others</button>
               <button id="btn-ignore-task" class="btn btn-secondary hidden" title="Ignore this card (prevents re-discovery)">Ignore</button>
               <button id="btn-open-editor" class="btn btn-secondary">Open in Editor</button>
@@ -204,6 +205,11 @@
               <button id="btn-diff-mode" class="btn btn-secondary btn-sm">Unified View</button>
               <button id="btn-refresh-diff" class="btn btn-secondary btn-sm">Refresh Diff</button>
               <button id="btn-push-pr" class="btn btn-primary btn-sm">Push &amp; Create/Update PR</button>
+              <select id="td-merge-strategy" class="repo-select" title="Local merge strategy" style="height:28px;font-size:12px;">
+                <option value="merge">Merge (--no-ff)</option>
+                <option value="squash">Squash</option>
+                <option value="rebase">Rebase</option>
+              </select>
               <button id="btn-merge-task" class="btn btn-secondary btn-sm">Merge Locally &amp; Done</button>
             </div>
           </div>
@@ -218,7 +224,10 @@
         <!-- Tab: Log -->
         <div class="tab-panel" id="tab-log">
           <div class="diff-toolbar">
-            <span class="meta-text">Latest worker attempt log</span>
+            <div class="actions-row" style="align-items:center;gap:8px;">
+              <span class="meta-text">Worker attempt log</span>
+              <select id="td-log-attempt" class="repo-select hidden" title="Select attempt log" style="height:28px;font-size:12px;"></select>
+            </div>
             <button id="btn-refresh-log" class="btn btn-secondary">Refresh Log</button>
           </div>
           <pre id="td-log-view" class="code-view">No log available yet.</pre>
@@ -396,8 +405,16 @@
               <label>Manager AI Provider
                 <select id="set-manager-provider"></select>
               </label>
+              <label>Manager Model (optional)
+                <input id="set-manager-model" type="text" placeholder="Default for manager provider" />
+              </label>
+            </div>
+            <div class="row-2">
               <label>Discovery AI Provider
                 <select id="set-discover-provider"></select>
+              </label>
+              <label>Discovery Model (optional)
+                <input id="set-discover-model" type="text" placeholder="Default for discovery provider" />
               </label>
             </div>
             <label>Max Concurrent Workers (across different repos)
@@ -738,6 +755,32 @@
       <div class="settings-footer actions-row">
         <button id="btn-save-settings" class="btn btn-primary" type="button">Save All</button>
         <button class="btn btn-secondary" data-close="settings-modal" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Push & Create PR Modal -->
+  <div id="pr-modal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Push &amp; Create / Update PR</h3>
+        <button class="btn-close" data-close="pr-modal">&times;</button>
+      </div>
+      <div class="modal-body form-grid">
+        <label>PR Title
+          <input id="pr-title" type="text" placeholder="Pull request title..." />
+        </label>
+        <label>PR Body (optional)
+          <textarea id="pr-body" rows="5" placeholder="Defaults to task summary or description..."></textarea>
+        </label>
+        <label class="checkbox-label">
+          <input id="pr-draft" type="checkbox" />
+          Open as Draft PR
+        </label>
+        <div class="actions-row">
+          <button id="btn-pr-submit" class="btn btn-primary" type="button">Push &amp; Create PR</button>
+          <button class="btn btn-secondary" data-close="pr-modal" type="button">Cancel</button>
+        </div>
       </div>
     </div>
   </div>

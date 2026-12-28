@@ -682,6 +682,11 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   document.getElementById('td-status').value = t.status;
 
   document.getElementById('btn-approve-done').classList.toggle('hidden', t.status !== 'review' && t.status !== 'blocked' && t.status !== 'waiting');
+  const resetAttBtn = document.getElementById('btn-reset-attempts');
+  if (resetAttBtn) {
+    const showReset = t.attempts > 0 && (t.attempts >= t.max_attempts || t.status === 'blocked' || t.status === 'failed');
+    resetAttBtn.classList.toggle('hidden', !showReset);
+  }
   document.getElementById('btn-move-waiting').classList.toggle('hidden', t.status !== 'blocked' && t.status !== 'triage');
   document.getElementById('btn-ignore-task').classList.toggle('hidden', t.status === 'ignored' || t.status === 'done');
   document.getElementById('btn-stop-worker').classList.toggle('hidden', t.status !== 'running');
@@ -991,10 +996,34 @@ async function loadDiff(taskId) {
   }
 }
 
-async function loadLog(taskId) {
+async function loadLog(taskId, selectedAttempt = 0) {
   const view = document.getElementById('td-log-view');
+  const sel = document.getElementById('td-log-attempt');
   view.textContent = 'Loading log...';
   try {
+    let attempts = [];
+    if (typeof api().ListTaskLogs === 'function') {
+      attempts = (await api().ListTaskLogs(taskId)) || [];
+    }
+    if (sel && attempts.length > 0) {
+      const target = selectedAttempt > 0 && attempts.includes(selectedAttempt)
+        ? selectedAttempt
+        : attempts[attempts.length - 1];
+      sel.innerHTML = attempts
+        .slice()
+        .reverse()
+        .map(n => `<option value="${n}">Attempt #${n}</option>`)
+        .join('');
+      sel.value = String(target);
+      sel.classList.remove('hidden');
+      const log = await api().GetTaskLogAttempt(taskId, target);
+      view.textContent = stripAnsi(log) || 'No worker log recorded for this attempt yet.';
+      return;
+    }
+    if (sel) {
+      sel.classList.add('hidden');
+      sel.innerHTML = '';
+    }
     const log = await api().GetTaskLog(taskId);
     view.textContent = stripAnsi(log) || 'No worker log recorded for this task yet.';
   } catch (err) {
@@ -1551,9 +1580,13 @@ async function openSettingsModal() {
     document.getElementById('set-manager-provider').innerHTML = '<option value="">Same as Default Worker</option>' +
       settingsState.providers.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
     document.getElementById('set-manager-provider').value = aiCfg.manager_provider || '';
+    const mgrModelEl = document.getElementById('set-manager-model');
+    if (mgrModelEl) mgrModelEl.value = aiCfg.manager_model || '';
     document.getElementById('set-discover-provider').innerHTML = '<option value="">Same as Default Worker</option>' +
       settingsState.providers.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
     document.getElementById('set-discover-provider').value = aiCfg.discover_provider || '';
+    const discModelEl = document.getElementById('set-discover-model');
+    if (discModelEl) discModelEl.value = aiCfg.discover_model || '';
     renderSettingsAgentsList();
     await refreshModelDropdown(settingsState.defaultProvider, aiCfg.worker_model || '');
 
@@ -2242,7 +2275,28 @@ function bindEvents() {
     renderDiffView();
   };
   document.getElementById('btn-refresh-diff').onclick = () => state.currentTaskId && loadDiff(state.currentTaskId);
-  document.getElementById('btn-refresh-log').onclick = () => state.currentTaskId && loadLog(state.currentTaskId);
+  document.getElementById('btn-refresh-log').onclick = () => {
+    if (!state.currentTaskId) return;
+    const sel = document.getElementById('td-log-attempt');
+    const attempt = sel && !sel.classList.contains('hidden') ? parseInt(sel.value, 10) || 0 : 0;
+    loadLog(state.currentTaskId, attempt);
+  };
+  document.getElementById('td-log-attempt').addEventListener('change', (e) => {
+    if (!state.currentTaskId) return;
+    const attempt = parseInt(e.target.value, 10) || 0;
+    loadLog(state.currentTaskId, attempt);
+  });
+  document.getElementById('btn-reset-attempts').onclick = async () => {
+    if (!state.currentTaskId) return;
+    try {
+      await api().ResetTaskAttempts(state.currentTaskId);
+      toast('Attempts reset to 0', 'ok');
+      await openTaskModal(state.currentTaskId);
+      refresh();
+    } catch (err) {
+      toast(`Reset attempts failed: ${err}`, 'error');
+    }
+  };
   document.getElementById('btn-commit-changes').onclick = async () => {
     if (!state.currentTaskId) return;
     const msg = document.getElementById('td-commit-msg').value.trim();
@@ -2259,22 +2313,38 @@ function bindEvents() {
       toast(`Commit failed: ${err}`, 'error');
     }
   };
-  document.getElementById('btn-push-pr').onclick = async () => {
+  document.getElementById('btn-push-pr').onclick = () => {
     if (!state.currentTaskId) return;
+    document.getElementById('pr-title').value = state.currentTaskTitle || '';
+    document.getElementById('pr-body').value = document.getElementById('td-summary')?.value || '';
+    document.getElementById('pr-draft').checked = false;
+    document.getElementById('pr-modal').classList.remove('hidden');
+  };
+  document.getElementById('btn-pr-submit').onclick = async () => {
+    if (!state.currentTaskId) return;
+    const title = document.getElementById('pr-title').value.trim() || state.currentTaskTitle;
+    const body = document.getElementById('pr-body').value;
+    const draft = !!document.getElementById('pr-draft').checked;
+    const btn = document.getElementById('btn-pr-submit');
+    btn.disabled = true;
     try {
-      const out = await api().PushAndCreatePR(state.currentTaskId, state.currentTaskTitle, '');
+      const out = await api().PushAndCreatePRWithDraft(state.currentTaskId, title, body, draft);
+      document.getElementById('pr-modal').classList.add('hidden');
       toast(out, 'ok');
       await openTaskModal(state.currentTaskId);
       refresh();
     } catch (err) {
       toast(`PR failed: ${err}`, 'error');
+    } finally {
+      btn.disabled = false;
     }
   };
   document.getElementById('btn-merge-task').onclick = async () => {
     if (!state.currentTaskId) return;
+    const strategy = document.getElementById('td-merge-strategy')?.value || 'merge';
     try {
-      const out = await api().MergeTask(state.currentTaskId);
-      toast(`Merged & marked done! ${out}`, 'ok');
+      const out = await api().MergeTaskWithStrategy(state.currentTaskId, strategy);
+      toast(`Merged (${strategy}) & marked done! ${out}`, 'ok');
       await openTaskModal(state.currentTaskId);
       refresh();
     } catch (err) {
@@ -2379,7 +2449,9 @@ function bindEvents() {
         worker_provider: defaultProv,
         worker_model: document.getElementById('set-worker-model').value.trim(),
         manager_provider: document.getElementById('set-manager-provider').value,
+        manager_model: (document.getElementById('set-manager-model')?.value || '').trim(),
         discover_provider: document.getElementById('set-discover-provider').value,
+        discover_model: (document.getElementById('set-discover-model')?.value || '').trim(),
         disabled_providers: Array.from(settingsState.disabledProviders),
       });
       await api().SaveRoleToolPermissions({
