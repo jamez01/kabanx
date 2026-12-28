@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -388,7 +389,7 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 		}
 		t, err := srv.store.BlockForPermissions(args.TaskID, args.Reason, args.RequestedTools, "worker")
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, sql.ErrNoRows) {
 				return map[string]string{"error": "task not found"}, true
 			}
 			return map[string]string{"error": err.Error()}, true

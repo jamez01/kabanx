@@ -1218,7 +1218,7 @@ async function syncOpenTaskModal() {
       msgList.innerHTML = '';
       for (const m of (d.messages || [])) {
         const mEl = document.createElement('div');
-        mEl.className = `msg-item ${m.author}`;
+        mEl.className = `msg-item ${String(m.author || '').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'user'}`;
         mEl.innerHTML = `
           <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTimeHtml(m.created_at)}</div>
           <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
@@ -1375,7 +1375,7 @@ async function openTaskModal(taskId) {
     msgList.innerHTML = '';
     for (const m of (d.messages || [])) {
       const mEl = document.createElement('div');
-      mEl.className = `msg-item ${m.author}`;
+      mEl.className = `msg-item ${String(m.author || '').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'user'}`;
       mEl.innerHTML = `
         <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTimeHtml(m.created_at)}</div>
         <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
