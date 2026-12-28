@@ -207,14 +207,23 @@ func Diff(worktreePath, baseBranch string) (string, error) {
 	return strings.TrimSpace(strings.Join(parts, "\n\n")), nil
 }
 
-// MergeTaskBranch merges the task branch into baseBranch inside repoPath.
-// If there are uncommitted changes in the worktree, it returns a clear error.
+// MergeTaskBranch merges the task branch into baseBranch inside repoPath using --no-ff.
 func MergeTaskBranch(repoPath, baseBranch, worktreePath, branch string) (string, error) {
+	return MergeTaskBranchWithStrategy(repoPath, baseBranch, worktreePath, branch, "merge")
+}
+
+// MergeTaskBranchWithStrategy merges branch into baseBranch using strategy:
+// "merge" (default --no-ff), "squash" (--squash + commit), or "rebase" (rebase onto baseBranch then --ff-only).
+func MergeTaskBranchWithStrategy(repoPath, baseBranch, worktreePath, branch, strategy string) (string, error) {
 	if branch == "" {
 		return "", fmt.Errorf("no branch associated with task")
 	}
 	if strings.TrimSpace(baseBranch) == "" {
 		baseBranch = DetectBaseBranch(repoPath)
+	}
+	strategy = strings.ToLower(strings.TrimSpace(strategy))
+	if strategy == "" {
+		strategy = "merge"
 	}
 
 	if worktreePath != "" {
@@ -229,10 +238,41 @@ func MergeTaskBranch(repoPath, baseBranch, worktreePath, branch string) (string,
 		return "", fmt.Errorf("main repository has uncommitted changes; commit or stash them before merging:\n%s", porcelain)
 	}
 
-	if _, err := runGit(repoPath, "checkout", baseBranch); err != nil {
-		return "", err
+	var out string
+	var err error
+	switch strategy {
+	case "squash":
+		if _, err = runGit(repoPath, "checkout", baseBranch); err != nil {
+			return "", err
+		}
+		if _, err = runGit(repoPath, "merge", "--squash", branch); err != nil {
+			_, _ = runGit(repoPath, "merge", "--abort")
+			return "", err
+		}
+		out, err = runGit(repoPath, "commit", "-m", fmt.Sprintf("Squash merge %s into %s", branch, baseBranch))
+	case "rebase":
+		if worktreePath != "" {
+			if _, err = runGit(worktreePath, "rebase", baseBranch); err != nil {
+				_, _ = runGit(worktreePath, "rebase", "--abort")
+				return "", err
+			}
+		}
+		if _, err = runGit(repoPath, "checkout", baseBranch); err != nil {
+			return "", err
+		}
+		out, err = runGit(repoPath, "merge", "--ff-only", branch)
+	case "merge":
+		if _, err = runGit(repoPath, "checkout", baseBranch); err != nil {
+			return "", err
+		}
+		out, err = runGit(repoPath, "merge", "--no-ff", branch, "-m", fmt.Sprintf("Merge %s into %s", branch, baseBranch))
+		if err != nil {
+			_, _ = runGit(repoPath, "merge", "--abort")
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("unsupported merge strategy %q (expected merge, squash, or rebase)", strategy)
 	}
-	out, err := runGit(repoPath, "merge", "--no-ff", branch, "-m", fmt.Sprintf("Merge %s into %s", branch, baseBranch))
 	if err != nil {
 		_, _ = runGit(repoPath, "merge", "--abort")
 		return "", err
@@ -307,6 +347,12 @@ func CommitAll(worktreePath, message string) (string, error) {
 // PushAndCreatePR pushes branch to origin and creates a GitHub PR (or returns the
 // existing PR URL if one is already open for branch).
 func PushAndCreatePR(worktreePath, baseBranch, branch, title, body string) (prURL string, output string, err error) {
+	return PushAndCreatePRWithOptions(worktreePath, baseBranch, branch, title, body, false)
+}
+
+// PushAndCreatePRWithOptions pushes branch to origin and creates a GitHub PR,
+// passing --draft when draft is true.
+func PushAndCreatePRWithOptions(worktreePath, baseBranch, branch, title, body string, draft bool) (prURL string, output string, err error) {
 	if worktreePath == "" {
 		return "", "", fmt.Errorf("no worktree path")
 	}
@@ -335,6 +381,9 @@ func PushAndCreatePR(worktreePath, baseBranch, branch, title, body string) (prUR
 	}
 
 	args := []string{"pr", "create", "--head", branch, "--title", strings.TrimSpace(title), "--body", body}
+	if draft {
+		args = append(args, "--draft")
+	}
 	if strings.TrimSpace(baseBranch) != "" {
 		args = append(args, "--base", baseBranch)
 	}

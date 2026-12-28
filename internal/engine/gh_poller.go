@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"kabanx/internal/gitutil"
@@ -317,55 +318,87 @@ func (e *Engine) syncLinkedGitHubStatuses(ctx context.Context, fetch ghItemState
 		}
 	}
 
-	closed := 0
+	type fetchJob struct {
+		task store.Task
+		item linkedGitHubItem
+	}
+	var jobs []fetchJob
 	for _, t := range tasks {
 		if t.Status == store.StatusDone || t.Status == store.StatusIgnored {
 			continue
 		}
-		items := extractLinkedGitHubItems(t)
-		if len(items) == 0 {
+		for _, item := range extractLinkedGitHubItems(t) {
+			jobs = append(jobs, fetchJob{task: t, item: item})
+		}
+	}
+	if len(jobs) == 0 {
+		return 0
+	}
+
+	states := make([]string, len(jobs))
+	const maxParallel = 4
+	sem := make(chan struct{}, maxParallel)
+	var wg sync.WaitGroup
+	for i, job := range jobs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, j fetchJob) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			st, err := fetch(ctx, j.item.Kind, j.item.URL)
+			if err == nil {
+				states[idx] = strings.ToUpper(strings.TrimSpace(st))
+			}
+		}(i, job)
+	}
+	wg.Wait()
+
+	closed := 0
+	closedTask := make(map[string]bool)
+	for i, job := range jobs {
+		t := job.task
+		item := job.item
+		if closedTask[t.ID] {
 			continue
 		}
-		for _, item := range items {
-			state, err := fetch(ctx, item.Kind, item.URL)
-			if err != nil {
+		state := states[i]
+		if state == "" {
+			continue
+		}
+
+		if item.Kind == "issues" && state == "CLOSED" {
+			sum := fmt.Sprintf("Issue closed on GitHub (%s)", item.URL)
+			if ok := e.completeTaskFromGitHub(t, sum); ok {
+				closed++
+				closedTask[t.ID] = true
+				e.emit("board:updated")
+				notify.Send("kabanx: Issue Closed", fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
+			}
+			continue
+		}
+
+		if item.Kind == "pull" && (state == "MERGED" || state == "CLOSED") {
+			verb := "closed"
+			title := "kabanx: PR Closed"
+			if state == "MERGED" {
+				verb = "merged"
+				title = "kabanx: PR Merged"
+			}
+			if followUps := openChildren[t.ID]; followUps > 0 {
+				note := fmt.Sprintf("Linked PR %s on GitHub (%s); keeping card open due to %d open follow-up task(s)", verb, item.URL, followUps)
+				if !e.hasTaskEventNote(t.ID, note) {
+					_ = e.store.LogEvent(&t.ID, "updated", map[string]any{
+						"note": note,
+					})
+				}
 				continue
 			}
-			state = strings.ToUpper(strings.TrimSpace(state))
-
-			if item.Kind == "issues" && state == "CLOSED" {
-				sum := fmt.Sprintf("Issue closed on GitHub (%s)", item.URL)
-				if ok := e.completeTaskFromGitHub(t, sum); ok {
-					closed++
-					e.emit("board:updated")
-					notify.Send("kabanx: Issue Closed", fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
-				}
-				break
-			}
-
-			if item.Kind == "pull" && (state == "MERGED" || state == "CLOSED") {
-				verb := "closed"
-				title := "kabanx: PR Closed"
-				if state == "MERGED" {
-					verb = "merged"
-					title = "kabanx: PR Merged"
-				}
-				if followUps := openChildren[t.ID]; followUps > 0 {
-					note := fmt.Sprintf("Linked PR %s on GitHub (%s); keeping card open due to %d open follow-up task(s)", verb, item.URL, followUps)
-					if !e.hasTaskEventNote(t.ID, note) {
-						_ = e.store.LogEvent(&t.ID, "updated", map[string]any{
-							"note": note,
-						})
-					}
-					continue
-				}
-				sum := fmt.Sprintf("PR %s on GitHub (%s)", verb, item.URL)
-				if ok := e.completeTaskFromGitHub(t, sum); ok {
-					closed++
-					e.emit("board:updated")
-					notify.Send(title, fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
-				}
-				break
+			sum := fmt.Sprintf("PR %s on GitHub (%s)", verb, item.URL)
+			if ok := e.completeTaskFromGitHub(t, sum); ok {
+				closed++
+				closedTask[t.ID] = true
+				e.emit("board:updated")
+				notify.Send(title, fmt.Sprintf("[%s] %s marked done", t.ProjectSlug, t.Title))
 			}
 		}
 	}

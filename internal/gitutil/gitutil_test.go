@@ -195,3 +195,50 @@ func TestMergeTaskBranchDirtyMainAndConflictAbort(t *testing.T) {
 		t.Fatalf("expected main repo to be clean after aborted merge, got:\n%s", porcelain)
 	}
 }
+
+func TestMergeTaskBranchSquash(t *testing.T) {
+	repo := t.TempDir()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	run(repo, "init", "-b", "main")
+	run(repo, "config", "user.email", "test@example.com")
+	run(repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", ".")
+	run(repo, "commit", "-m", "initial")
+
+	wt := filepath.Join(t.TempDir(), "wt-squash")
+	actualWT, branch, err := EnsureWorktree(repo, "main", wt, "t_squash")
+	if err != nil {
+		t.Fatalf("EnsureWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(actualWT, "b.txt"), []byte("b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(actualWT, "add", ".")
+	run(actualWT, "commit", "-m", "commit 1")
+	if err := os.WriteFile(filepath.Join(actualWT, "c.txt"), []byte("c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(actualWT, "add", ".")
+	run(actualWT, "commit", "-m", "commit 2")
+
+	if _, err := MergeTaskBranchWithStrategy(repo, "main", actualWT, branch, "squash"); err != nil {
+		t.Fatalf("MergeTaskBranchWithStrategy squash: %v", err)
+	}
+	count := run(repo, "rev-list", "--count", "HEAD")
+	if count != "2" {
+		t.Fatalf("expected 2 commits after squash merge, got %s", count)
+	}
+}

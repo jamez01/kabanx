@@ -139,7 +139,9 @@ type AIConfig struct {
 	WorkerProvider    string   `json:"worker_provider"`    // default agent (claude, opencode, agy, codex, gemini)
 	WorkerModel       string   `json:"worker_model"`       // optional model override for default agent
 	ManagerProvider   string   `json:"manager_provider"`   // empty = same as worker_provider
+	ManagerModel      string   `json:"manager_model"`      // optional model override for manager agent
 	DiscoverProvider  string   `json:"discover_provider"`  // empty = same as worker_provider
+	DiscoverModel     string   `json:"discover_model"`     // optional model override for discovery agent
 	DisabledProviders []string `json:"disabled_providers"` // provider IDs disabled by user
 }
 
@@ -155,8 +157,11 @@ func normalizeAIConfig(cfg AIConfig) AIConfig {
 	if cfg.WorkerProvider == "" {
 		cfg.WorkerProvider = "claude"
 	}
+	cfg.WorkerModel = strings.TrimSpace(cfg.WorkerModel)
 	cfg.ManagerProvider = strings.ToLower(strings.TrimSpace(cfg.ManagerProvider))
+	cfg.ManagerModel = strings.TrimSpace(cfg.ManagerModel)
 	cfg.DiscoverProvider = strings.ToLower(strings.TrimSpace(cfg.DiscoverProvider))
+	cfg.DiscoverModel = strings.TrimSpace(cfg.DiscoverModel)
 	seen := make(map[string]bool)
 	out := make([]string, 0, len(cfg.DisabledProviders))
 	for _, raw := range cfg.DisabledProviders {
