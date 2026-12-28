@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -56,6 +57,36 @@ func OpenInTerminal(dir string) error {
 	return nil
 }
 
+var terminalEditors = map[string]bool{
+	"vi":    true,
+	"vim":   true,
+	"nvim":  true,
+	"nano":  true,
+	"pico":  true,
+	"ed":    true,
+	"hx":    true,
+	"helix": true,
+}
+
+func isTerminalEditor(envVal string) bool {
+	fields := strings.Fields(envVal)
+	if len(fields) == 0 {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(fields[0]))
+	if terminalEditors[base] {
+		return true
+	}
+	if base == "emacs" {
+		for _, arg := range fields[1:] {
+			if arg == "-nw" || arg == "--no-window-system" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // OpenInEditor opens dir in the user's configured GUI editor ($VISUAL, $EDITOR,
 // cursor, code, or OS default).
 func OpenInEditor(dir string) error {
@@ -70,13 +101,8 @@ func OpenInEditor(dir string) error {
 	for _, env := range []string{"VISUAL", "EDITOR"} {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			fields := strings.Fields(v)
-			if len(fields) > 0 {
-				bin := fields[0]
-				// Only auto-launch GUI-friendly editors directly (skip vim/nano/vi)
-				base := strings.ToLower(bin)
-				if !strings.Contains(base, "vim") && !strings.Contains(base, "vi") && !strings.Contains(base, "nano") && !strings.Contains(base, "emacs -nw") {
-					candidates = append([]string{bin}, candidates...)
-				}
+			if len(fields) > 0 && !isTerminalEditor(v) {
+				candidates = append([]string{fields[0]}, candidates...)
 			}
 		}
 	}

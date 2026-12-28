@@ -91,3 +91,26 @@ func TestFindLatestTaskLog(t *testing.T) {
 		t.Fatalf("expected empty result for missing task, got %q (err=%v)", none, err)
 	}
 }
+
+func TestIsTerminalEditor(t *testing.T) {
+	cases := []struct {
+		env  string
+		want bool
+	}{
+		{"", true},
+		{"vim", true},
+		{"/usr/bin/nvim", true},
+		{"nano", true},
+		{"emacs -nw", true},
+		{"emacs --no-window-system", true},
+		{"emacs", false},
+		{"/home/kevin/bin/code", false},
+		{"cursor --wait", false},
+		{"/usr/local/bin/vscodium", false},
+	}
+	for _, tc := range cases {
+		if got := isTerminalEditor(tc.env); got != tc.want {
+			t.Fatalf("isTerminalEditor(%q) = %v, want %v", tc.env, got, tc.want)
+		}
+	}
+}

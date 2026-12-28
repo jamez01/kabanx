@@ -224,3 +224,37 @@ func TestManagerSeparateAgentAndShellPerCard(t *testing.T) {
 		t.Fatalf("expected term:output events")
 	}
 }
+
+func TestManagerEvictsExitedSessions(t *testing.T) {
+	exitCh := make(chan struct{})
+	m := NewManager(nil)
+	m.starter = func(cwd string, cols, rows int) (ptyHandle, error) {
+		p := newFakePTY(cols, rows)
+		go func() {
+			<-exitCh
+			_ = p.Close()
+		}()
+		return p, nil
+	}
+	if _, err := m.Start("t_evict", "/tmp", 80, 24); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	close(exitCh)
+	if code, ok := m.WaitSession("t_evict", RoleShell); !ok || code != 0 {
+		t.Fatalf("WaitSession = (%d, %v), want (0, true)", code, ok)
+	}
+	// Wait briefly for post-exit map deletion.
+	for i := 0; i < 50; i++ {
+		m.mu.Lock()
+		n := len(m.sessions)
+		m.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.mu.Lock()
+	n := len(m.sessions)
+	m.mu.Unlock()
+	t.Fatalf("expected exited session to be evicted, got %d remaining", n)
+}

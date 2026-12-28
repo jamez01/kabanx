@@ -1070,16 +1070,9 @@ func (s *Store) RecoverOrphanedRunning() ([]string, error) {
 	}
 	var recovered []string
 	for _, t := range running {
-		finalStatus, _, hErr := s.HandleWorkerExit(t.ID, "recovered orphaned running task after app restart")
-		if hErr != nil {
+		if _, _, hErr := s.HandleWorkerExit(t.ID, "recovered orphaned running task after app restart"); hErr != nil {
 			continue
 		}
-		tid := t.ID
-		_ = s.LogEvent(&tid, "updated", map[string]any{
-			"from_status": StatusRunning,
-			"to_status":   finalStatus,
-			"note":        "recovered orphaned running task on startup",
-		})
 		recovered = append(recovered, t.ID)
 	}
 	return recovered, nil

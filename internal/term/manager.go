@@ -490,6 +490,14 @@ loop:
 		Role:     s.role,
 		ExitCode: exitCode,
 	})
+
+	// Evict naturally exited sessions so their ring buffers don't leak memory.
+	key := sessionKey(s.taskID, s.role)
+	m.mu.Lock()
+	if m.sessions[key] == s {
+		delete(m.sessions, key)
+	}
+	m.mu.Unlock()
 }
 
 // Write sends input data to the task's running PTY for the given role.

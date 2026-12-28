@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 )
@@ -93,9 +94,14 @@ func (u *unixPTY) Wait() (int, error) {
 
 func (u *unixPTY) Close() error {
 	if u.cmd.Process != nil {
-		// Kill the entire process group started as session leader by creack/pty.
+		// Ask the process group started as session leader by creack/pty to exit cleanly first.
 		_ = syscall.Kill(-u.cmd.Process.Pid, syscall.SIGHUP)
-		_ = syscall.Kill(-u.cmd.Process.Pid, syscall.SIGKILL)
+		_ = syscall.Kill(-u.cmd.Process.Pid, syscall.SIGTERM)
+		select {
+		case <-u.done:
+		case <-time.After(500 * time.Millisecond):
+			_ = syscall.Kill(-u.cmd.Process.Pid, syscall.SIGKILL)
+		}
 	}
 	return u.ptmx.Close()
 }

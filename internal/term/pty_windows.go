@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"github.com/UserExistsError/conpty"
 )
@@ -31,19 +32,11 @@ func startPTY(cwd string, cols, rows int) (ptyHandle, error) {
 	return startPTYCommand(cwd, defaultShell(), nil, cols, rows)
 }
 
-func quoteWinArg(s string) string {
-	if s == "" || !strings.ContainsAny(s, " \t\n\v\"") {
-		return s
-	}
-	escaped := strings.ReplaceAll(s, `"`, `\"`)
-	return `"` + escaped + `"`
-}
-
 func startPTYCommand(cwd, bin string, args []string, cols, rows int) (ptyHandle, error) {
 	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, quoteWinArg(bin))
+	parts = append(parts, syscall.EscapeArg(bin))
 	for _, a := range args {
-		parts = append(parts, quoteWinArg(a))
+		parts = append(parts, syscall.EscapeArg(a))
 	}
 	cmdLine := strings.Join(parts, " ")
 	cpty, err := conpty.Start(
