@@ -157,6 +157,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           wails build -platform darwin/universal
+          codesign --force --deep --sign - build/bin/kabanx.app
+          codesign --verify --deep --strict build/bin/kabanx.app
           tar -czf "dist/kabanx-${VERSION}-darwin-universal.tar.gz" -C build/bin kabanx.app
 
       - name: Build Windows binary

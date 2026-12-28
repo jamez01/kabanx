@@ -1153,7 +1153,7 @@ func mergeToolLists(parts ...string) string {
 }
 
 func lastNonEmptyLine(s string) string {
-	lines := strings.Split(s, "\n")
+	lines := strings.Split(provider.StripANSI(s), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		t := strings.TrimSpace(lines[i])
 		if t != "" {

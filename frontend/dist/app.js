@@ -79,10 +79,51 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
-function fmtTime(unixSec) {
+function fmtFullDateTime(unixSec) {
+  if (!unixSec) return '';
+  return new Date(unixSec * 1000).toLocaleString();
+}
+
+function fmtDateTime(unixSec) {
+  if (!unixSec) return '';
+  return new Date(unixSec * 1000).toLocaleString([], {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function fmtTime(unixSec, nowMs = Date.now()) {
   if (!unixSec) return '';
   const d = new Date(unixSec * 1000);
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const diffSec = Math.floor((nowMs - d.getTime()) / 1000);
+  if (diffSec < 0) {
+    return diffSec > -60 ? 'just now' : fmtDateTime(unixSec);
+  }
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 2 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
+  return fmtDateTime(unixSec);
+}
+
+function fmtTimeHtml(unixSec, className = '') {
+  if (!unixSec) return '';
+  const cls = className ? ` class="${esc(className)}"` : '';
+  return `<span${cls} data-ts="${Number(unixSec)}" title="${esc(fmtFullDateTime(unixSec))}">${esc(fmtTime(unixSec))}</span>`;
+}
+
+function refreshRelativeTimes() {
+  const nowMs = Date.now();
+  document.querySelectorAll('[data-ts]').forEach((el) => {
+    const ts = Number(el.dataset.ts);
+    if (!ts) return;
+    const next = fmtTime(ts, nowMs);
+    if (el.textContent !== next) el.textContent = next;
+  });
 }
 
 // --- Safe Lightweight Markdown Renderer ---
@@ -270,12 +311,12 @@ function renderEventCard(ev) {
     <div>
       <span class="event-kind">${esc(kindLabel)}</span>
       ${ev.task_id ? `<a class="mono rel-link" data-open-task="${esc(ev.task_id)}">${esc(ev.task_id)}</a>` : ''}
-      <span class="event-time">${fmtTime(ev.created_at)}</span>
+      ${fmtTimeHtml(ev.created_at, 'event-time')}
     </div>
-    <div class="event-summary">${esc(text)}</div>
+    <div class="event-summary">${esc(stripAnsi(text))}</div>
     <details class="event-raw-details">
       <summary>Raw payload</summary>
-      <pre>${esc(ev.payload_json)}</pre>
+      <pre>${esc(stripAnsi(ev.payload_json))}</pre>
     </details>
   `;
   const link = el.querySelector('[data-open-task]');
@@ -951,8 +992,9 @@ function renderBoard() {
       card.className = `card status-${t.status}`;
       card.draggable = true;
       card.dataset.taskId = t.id;
+      const isPerm = isPermissionBlocked(t);
       const blockedHtml = t.status === 'blocked' && t.blocked_reason
-        ? `<div class="card-blocked-note${t.requested_tools ? ' is-perm' : ''}">${t.requested_tools ? '<strong>Permission needed:</strong> ' : ''}${esc(t.blocked_reason)}</div>`
+        ? `<div class="card-blocked-note${isPerm ? ' is-perm' : ''}">${isPerm ? '<strong>Permission needed:</strong> ' : ''}${esc(stripAnsi(t.blocked_reason))}</div>`
         : '';
       const parentTitle = t.parent_id && byId[t.parent_id] ? byId[t.parent_id].title : '';
       const parentHtml = t.parent_id
@@ -1079,6 +1121,26 @@ function isTaskModalOpen() {
   return !!(state.currentTaskId && modal && !modal.classList.contains('hidden'));
 }
 
+function stripAnsi(s) {
+  if (!s) return '';
+  return String(s)
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b[P_^X][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[()*+./-][0-9A-Za-z]/g, '')
+    .replace(/\x1b[@-Z\\-_78=>cDMEHMNZ]/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+}
+
+function isPermissionBlocked(t) {
+  if (!t || t.status !== 'blocked') return false;
+  if (t.requested_tools && t.requested_tools.trim()) return true;
+  const reason = stripAnsi(t.blocked_reason || '').toLowerCase();
+  return reason.startsWith('permission needed') || reason.includes('approve the requested tool permission');
+}
+
 function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   state.currentTaskStatus = t.status;
   document.getElementById('td-status-badge').textContent = t.status;
@@ -1095,7 +1157,7 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   const permInput = document.getElementById('td-perm-input');
   if (t.status === 'blocked') {
     banner.classList.remove('hidden');
-    const hasPerm = !!(t.requested_tools && t.requested_tools.trim());
+    const hasPerm = isPermissionBlocked(t);
     banner.classList.toggle('is-perm', hasPerm);
     bannerTitle.textContent = hasPerm
       ? 'Permission Requested — Approval Needed'
@@ -1103,13 +1165,13 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
     if (hasPerm) {
       permBox.classList.remove('hidden');
       if (resetReply || document.activeElement !== permInput) {
-        permInput.value = t.requested_tools;
+        permInput.value = t.requested_tools || '';
       }
     } else {
       permBox.classList.add('hidden');
       permInput.value = '';
     }
-    document.getElementById('td-blocked-reason').innerHTML = renderMarkdown(t.blocked_reason || 'Waiting for user input.');
+    document.getElementById('td-blocked-reason').innerHTML = renderMarkdown(stripAnsi(t.blocked_reason || 'Waiting for user input.'));
     if (resetReply) {
       document.getElementById('td-reply-input').value = '';
     }
@@ -1157,8 +1219,8 @@ async function syncOpenTaskModal() {
         const mEl = document.createElement('div');
         mEl.className = `msg-item ${m.author}`;
         mEl.innerHTML = `
-          <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTime(m.created_at)}</div>
-          <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(m.body)}</div>
+          <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTimeHtml(m.created_at)}</div>
+          <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
         `;
         msgList.appendChild(mEl);
       }
@@ -1314,8 +1376,8 @@ async function openTaskModal(taskId) {
       const mEl = document.createElement('div');
       mEl.className = `msg-item ${m.author}`;
       mEl.innerHTML = `
-        <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTime(m.created_at)}</div>
-        <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(m.body)}</div>
+        <div class="msg-meta"><strong>${esc(m.author)}</strong> · ${fmtTimeHtml(m.created_at)}</div>
+        <div class="msg-body md-view" style="border:none;background:transparent;padding:0;">${renderMarkdown(stripAnsi(m.body))}</div>
       `;
       msgList.appendChild(mEl);
     }
@@ -1399,7 +1461,7 @@ async function loadLog(taskId) {
   view.textContent = 'Loading log...';
   try {
     const log = await api().GetTaskLog(taskId);
-    view.textContent = log || 'No worker log recorded for this task yet.';
+    view.textContent = stripAnsi(log) || 'No worker log recorded for this task yet.';
   } catch (err) {
     view.textContent = `Log error: ${err}`;
   }
@@ -2201,7 +2263,11 @@ async function openSettingsModal() {
     document.getElementById('disc-default-status').value = discoverCfg.default_status;
     document.getElementById('disc-auto-triage').checked = discoverCfg.auto_triage;
     const lastEl = document.getElementById('disc-last-run');
-    lastEl.textContent = discoverCfg.last_run_at ? `Last successful sync: ${new Date(discoverCfg.last_run_at * 1000).toLocaleString()}` : 'No sync completed yet.';
+    if (discoverCfg.last_run_at) {
+      lastEl.innerHTML = `Last successful sync: ${fmtTimeHtml(discoverCfg.last_run_at)}`;
+    } else {
+      lastEl.textContent = 'No sync completed yet.';
+    }
     renderDiscoverDirs();
     document.getElementById('set-sync-local').value = settingsState.syncSchedule.local_sync;
     document.getElementById('set-sync-quick-gh').value = settingsState.syncSchedule.quick_github_sync;
@@ -2499,6 +2565,28 @@ async function approveTaskPermissions(scope) {
     refresh();
   } catch (err) {
     toast(`Grant permission failed: ${err}`, 'error');
+  }
+}
+
+async function denyTaskPermissions() {
+  if (!state.currentTaskId) return;
+  const tools = document.getElementById('td-perm-input').value.trim();
+  const extra = document.getElementById('td-reply-input').value.trim();
+  let msg = tools
+    ? `Permission denied for: ${tools}. Do not use these tool(s).`
+    : 'Permission request denied. Do not use the requested tool(s).';
+  if (extra) {
+    msg += ` ${extra}`;
+  } else {
+    msg += ' Proceed with an alternative approach if possible, or block with a specific question.';
+  }
+  try {
+    await api().ReplyToBlockedTask(state.currentTaskId, msg);
+    toast('Permission denied — task resumed with guidance', 'ok');
+    await openTaskModal(state.currentTaskId);
+    refresh();
+  } catch (err) {
+    toast(`Deny permission failed: ${err}`, 'error');
   }
 }
 
@@ -2858,6 +2946,7 @@ function bindEvents() {
   wireEnterToSend(document.getElementById('td-reply-input'), sendBlockedReply);
   document.getElementById('btn-approve-perm-task').onclick = () => approveTaskPermissions('task');
   document.getElementById('btn-approve-perm-project').onclick = () => approveTaskPermissions('project');
+  document.getElementById('btn-deny-perm').onclick = () => denyTaskPermissions();
   wireEnterToSend(document.getElementById('td-msg-input'), sendThreadMessage);
 
   // Diff & Merge
@@ -3198,4 +3287,5 @@ document.addEventListener('DOMContentLoaded', () => {
   bindEvents();
   subscribeRuntimeEvents();
   refresh();
+  setInterval(refreshRelativeTimes, 30000);
 });

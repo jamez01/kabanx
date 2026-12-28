@@ -369,7 +369,7 @@ func (a *App) GetTaskLog(taskID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	return provider.StripANSI(string(data)), nil
 }
 
 func (a *App) MergeTask(taskID string) (string, error) {
