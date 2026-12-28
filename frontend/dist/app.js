@@ -1,3 +1,16 @@
+import { esc, renderInlineMd, renderMarkdown } from './markdown.js';
+import { renderDiffView as renderDiffViewMod } from './diff.js';
+import {
+  termState,
+  initTerminal,
+  decodeBase64Bytes,
+  updateTermRoleButtons,
+  setTermStatus,
+  showTermEmptyState,
+  openTerminalTab,
+  openEmbeddedTerminal,
+} from './terminal.js';
+
 const COLUMNS = [
   { id: 'triage', label: 'Triage' },
   { id: 'todo', label: 'Todo' },
@@ -72,13 +85,6 @@ function toast(msg, kind = 'info') {
   setTimeout(() => el.remove(), 3500);
 }
 
-function esc(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function fmtFullDateTime(unixSec) {
   if (!unixSec) return '';
@@ -127,119 +133,6 @@ function refreshRelativeTimes() {
   });
 }
 
-// --- Safe Lightweight Markdown Renderer ---
-function renderInlineMd(text) {
-  let s = esc(text);
-  // Inline code first
-  const codes = [];
-  s = s.replace(/`([^`]+)`/g, (_, code) => {
-    const idx = codes.length;
-    codes.push(`<code>${code}</code>`);
-    return `\u0000CODE${idx}\u0000`;
-  });
-  // Links [label](url)
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  // Bold & italic
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  s = s.replace(/(^|[^\*])\*([^*]+)\*/g, '$1<em>$2</em>');
-  // Restore code spans
-  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codes[Number(idx)]);
-  return s;
-}
-
-function renderMarkdown(src) {
-  if (!src || !String(src).trim()) return '';
-  const lines = String(src).replace(/\r\n/g, '\n').split('\n');
-  let html = '';
-  let inCode = false;
-  let codeBuf = [];
-  let listType = null; // 'ul' | 'ol'
-
-  const closeList = () => {
-    if (listType) {
-      html += `</${listType}>`;
-      listType = null;
-    }
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    if (raw.trim().startsWith('```')) {
-      if (inCode) {
-        html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
-        codeBuf = [];
-        inCode = false;
-      } else {
-        closeList();
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) {
-      codeBuf.push(raw);
-      continue;
-    }
-
-    const line = raw.trim();
-    if (!line) {
-      closeList();
-      continue;
-    }
-
-    const hMatch = raw.match(/^(#{1,4})\s+(.*)$/);
-    if (hMatch) {
-      closeList();
-      const lvl = hMatch[1].length;
-      html += `<h${lvl}>${renderInlineMd(hMatch[2])}</h${lvl}>`;
-      continue;
-    }
-
-    if (raw.match(/^\s*>\s?/)) {
-      closeList();
-      html += `<blockquote>${renderInlineMd(raw.replace(/^\s*>\s?/, ''))}</blockquote>`;
-      continue;
-    }
-
-    const ulMatch = raw.match(/^\s*[-*]\s+(.*)$/);
-    if (ulMatch) {
-      if (listType !== 'ul') {
-        closeList();
-        html += '<ul>';
-        listType = 'ul';
-      }
-      let item = ulMatch[1];
-      const chk = item.match(/^\[([ xX])\]\s+(.*)$/);
-      if (chk) {
-        const checked = chk[1].toLowerCase() === 'x' ? 'checked' : '';
-        html += `<li><input type="checkbox" class="md-inline-check" ${checked} disabled />${renderInlineMd(chk[2])}</li>`;
-      } else {
-        html += `<li>${renderInlineMd(item)}</li>`;
-      }
-      continue;
-    }
-
-    const olMatch = raw.match(/^\s*\d+\.\s+(.*)$/);
-    if (olMatch) {
-      if (listType !== 'ol') {
-        closeList();
-        html += '<ol>';
-        listType = 'ol';
-      }
-      html += `<li>${renderInlineMd(olMatch[1])}</li>`;
-      continue;
-    }
-
-    closeList();
-    html += `<p>${renderInlineMd(raw)}</p>`;
-  }
-
-  if (inCode) {
-    html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
-  }
-  closeList();
-  return html;
-}
 
 // --- Human-Readable Event Formatting ---
 function formatEventSummary(ev) {
@@ -330,371 +223,8 @@ function renderEventCard(ev) {
   return el;
 }
 
-// --- Per-file Side-by-Side Diff Parser & Renderer ---
-const LOCKFILE_RE = /(?:^|\/)(?:\.terraform\.lock\.hcl|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.sum|Cargo\.lock|mix\.lock|Gemfile\.lock|poetry\.lock)$/i;
+function renderDiffView() { return renderDiffViewMod(state); }
 
-function parseUnifiedDiff(diffText) {
-  const files = [];
-  if (!diffText || !diffText.trim()) return files;
-
-  const lines = diffText.split('\n');
-  let curFile = null;
-  let curHunk = null;
-
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
-      const p = m ? m[2] : line.replace('diff --git ', '');
-      curFile = {
-        path: p,
-        adds: 0,
-        dels: 0,
-        isNew: false,
-        isDeleted: false,
-        isLock: LOCKFILE_RE.test(p),
-        hunks: [],
-      };
-      files.push(curFile);
-      curHunk = null;
-      continue;
-    }
-    if (!curFile) continue;
-    if (line.startsWith('new file mode')) {
-      curFile.isNew = true;
-      continue;
-    }
-    if (line.startsWith('deleted file mode')) {
-      curFile.isDeleted = true;
-      continue;
-    }
-    if (line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
-      continue;
-    }
-    if (line.startsWith('@@ ')) {
-      const m = line.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      const oldStart = m ? parseInt(m[1], 10) : 1;
-      const newStart = m ? parseInt(m[2], 10) : 1;
-      curHunk = { header: line, oldStart, newStart, lines: [] };
-      curFile.hunks.push(curHunk);
-      continue;
-    }
-    if (!curHunk) continue;
-    if (line.startsWith('+')) {
-      curFile.adds++;
-      curHunk.lines.push({ type: 'add', text: line.slice(1) });
-    } else if (line.startsWith('-')) {
-      curFile.dels++;
-      curHunk.lines.push({ type: 'del', text: line.slice(1) });
-    } else if (line.startsWith(' ')) {
-      curHunk.lines.push({ type: 'ctx', text: line.slice(1) });
-    } else if (line.startsWith('\\')) {
-      curHunk.lines.push({ type: 'note', text: line });
-    }
-  }
-  for (const f of files) {
-    if (!f.isNew && f.dels === 0 && f.hunks.length === 1 && f.hunks[0].oldStart === 0) {
-      f.isNew = true;
-    }
-  }
-  return files;
-}
-
-function buildSplitRows(hunk) {
-  const rows = [];
-  let oldLn = hunk.oldStart;
-  let newLn = hunk.newStart;
-  const lines = hunk.lines;
-  let i = 0;
-  while (i < lines.length) {
-    const l = lines[i];
-    if (l.type === 'ctx') {
-      rows.push({
-        oldLn: oldLn++, oldText: l.text, oldCls: '',
-        newLn: newLn++, newText: l.text, newCls: '',
-      });
-      i++;
-    } else if (l.type === 'del' || l.type === 'add') {
-      const dels = [];
-      const adds = [];
-      while (i < lines.length && (lines[i].type === 'del' || lines[i].type === 'add')) {
-        if (lines[i].type === 'del') dels.push(lines[i].text);
-        else adds.push(lines[i].text);
-        i++;
-      }
-      const max = Math.max(dels.length, adds.length);
-      for (let k = 0; k < max; k++) {
-        rows.push({
-          oldLn: k < dels.length ? oldLn++ : '',
-          oldText: k < dels.length ? dels[k] : '',
-          oldCls: k < dels.length ? 'code-del' : 'code-empty',
-          newLn: k < adds.length ? newLn++ : '',
-          newText: k < adds.length ? adds[k] : '',
-          newCls: k < adds.length ? 'code-add' : 'code-empty',
-        });
-      }
-    } else {
-      i++;
-    }
-  }
-  return rows;
-}
-
-// --- Lightweight Syntax Highlighter (zero-dependency, HTML-escaped first) ---
-const HL_KEYWORDS = {
-  hcl: 'resource|data|variable|output|module|provider|terraform|locals|backend|required_providers|required_version|for_each|count|depends_on|lifecycle|dynamic|content|true|false|null|for|in|if',
-  go: 'package|import|func|return|type|struct|interface|var|const|if|else|for|range|switch|case|default|defer|go|chan|select|map|make|new|nil|true|false|error|err',
-  elixir: 'defmodule|defp|defmacro|def|do|end|if|else|elsif|unless|case|cond|with|when|fn|true|false|nil|alias|import|use|require|try|rescue|after|raise|and|or|not|in',
-  js: 'const|let|var|function|return|if|else|for|while|switch|case|default|try|catch|finally|throw|new|class|extends|import|export|from|async|await|true|false|null|undefined|this',
-  python: 'def|class|return|if|elif|else|for|while|in|is|not|and|or|import|from|as|try|except|finally|raise|with|lambda|pass|True|False|None|async|await',
-  ruby: 'def|class|module|end|do|if|elsif|else|unless|case|when|while|until|for|return|require|include|attr_accessor|attr_reader|true|false|nil|self|begin|rescue|ensure',
-  sh: 'if|then|else|elif|fi|for|do|done|while|case|esac|function|return|export|local|echo|exit|true|false',
-  yaml: 'true|false|null|yes|no|on|off',
-  sql: 'SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|ALTER|DROP|INDEX|JOIN|LEFT|RIGHT|INNER|ON|AND|OR|NOT|NULL|PRIMARY|KEY|REFERENCES|ORDER|BY|GROUP|LIMIT|AS|IF|EXISTS',
-};
-
-function detectLang(filePath) {
-  const lower = (filePath || '').toLowerCase();
-  if (/\.(tf|tfvars|hcl)$/.test(lower)) return 'hcl';
-  if (/\.go$/.test(lower)) return 'go';
-  if (/\.(ex|exs)$/.test(lower)) return 'elixir';
-  if (/\.(js|jsx|mjs|cjs|ts|tsx)$/.test(lower)) return 'js';
-  if (/\.py$/.test(lower)) return 'python';
-  if (/\.(rb|rake)$/.test(lower)) return 'ruby';
-  if (/\.(sh|bash|zsh)$/.test(lower)) return 'sh';
-  if (/\.(yml|yaml)$/.test(lower)) return 'yaml';
-  if (/\.json$/.test(lower)) return 'json';
-  if (/\.sql$/.test(lower)) return 'sql';
-  return '';
-}
-
-function highlightLine(raw, lang) {
-  if (!raw || !lang) return esc(raw);
-  const src = esc(raw);
-  // Protect comments first so we don't highlight inside them.
-  const tokens = [];
-  const stash = (cls, text) => {
-    const idx = tokens.length;
-    tokens.push(`<span class="${cls}">${text}</span>`);
-    return `\u0000HL${idx}\u0000`;
-  };
-
-  let out = src;
-  // Comments
-  if (lang === 'go' || lang === 'js') {
-    out = out.replace(/(\/\/.*)$/, (_, m) => stash('tok-cmt', m));
-  } else if (lang === 'sql') {
-    out = out.replace(/(--.*)$/, (_, m) => stash('tok-cmt', m));
-  } else {
-    out = out.replace(/(#.*)$/, (_, m) => stash('tok-cmt', m));
-  }
-  // Strings (HTML-escaped double quotes are &quot;, single quotes remain ')
-  out = out.replace(/(&quot;(?:\\.|(?!&quot;).)*&quot;|'(?:\\.|[^'\\])*')/g, (_, m) => stash('tok-str', m));
-
-  // JSON keys
-  if (lang === 'json') {
-    out = out.replace(/\u0000HL(\d+)\u0000(\s*:)/g, (full, idx, colon) => {
-      if (tokens[idx].includes('tok-str')) {
-        tokens[idx] = tokens[idx].replace('tok-str', 'tok-key');
-      }
-      return `\u0000HL${idx}\u0000${colon}`;
-    });
-  } else {
-    const kw = HL_KEYWORDS[lang];
-    if (kw) {
-      const flags = lang === 'sql' ? 'gi' : 'g';
-      out = out.replace(new RegExp(`\\b(${kw})\\b`, flags), '<span class="tok-kw">$1</span>');
-    }
-    // Numbers
-    out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
-    // HCL / YAML attribute keys at start of line
-    if (lang === 'hcl' || lang === 'yaml') {
-      out = out.replace(/^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)(\s*[:=])/, '$1<span class="tok-key">$2</span>$3');
-    }
-  }
-
-  // Restore stashed comments and strings
-  out = out.replace(/\u0000HL(\d+)\u0000/g, (_, idx) => tokens[Number(idx)]);
-  return out;
-}
-
-function splitFilePath(fullPath) {
-  const idx = fullPath.lastIndexOf('/');
-  if (idx < 0) return { dir: '', name: fullPath };
-  return { dir: fullPath.slice(0, idx + 1), name: fullPath.slice(idx + 1) };
-}
-
-function renderDiffView() {
-  const container = document.getElementById('td-diff-view');
-  const modeBtn = document.getElementById('btn-diff-mode');
-  modeBtn.textContent = state.diffMode === 'split' ? 'Unified View' : 'Side-by-Side View';
-
-  const diffText = state.lastDiffText;
-  if (!diffText || !diffText.trim()) {
-    container.innerHTML = '<div class="meta-text" style="padding:16px;">No diff yet (no worktree or no changes).</div>';
-    return;
-  }
-
-  const untrackedIdx = diffText.indexOf('--- Untracked files ---');
-  let mainDiff = diffText;
-  let untrackedText = '';
-  if (untrackedIdx >= 0) {
-    mainDiff = diffText.slice(0, untrackedIdx).trim();
-    untrackedText = diffText.slice(untrackedIdx).trim();
-  }
-
-  const files = parseUnifiedDiff(mainDiff);
-  if (files.length === 0 && !untrackedText) {
-    container.innerHTML = `<pre class="code-view" style="flex:1;max-height:none;border:none;">${esc(diffText)}</pre>`;
-    return;
-  }
-
-  // Add untracked summary as a pseudo-file entry if present
-  if (untrackedText) {
-    files.push({
-      path: '(untracked files)',
-      adds: 0,
-      dels: 0,
-      isNew: false,
-      isDeleted: false,
-      isLock: false,
-      isUntracked: true,
-      rawText: untrackedText,
-      hunks: [],
-    });
-  }
-
-  if (state.selectedDiffFile < 0 || state.selectedDiffFile >= files.length) {
-    const firstNonLock = files.findIndex(f => !f.isLock);
-    state.selectedDiffFile = firstNonLock >= 0 ? firstNonLock : 0;
-  }
-
-  const totalAdd = files.reduce((s, f) => s + f.adds, 0);
-  const totalDel = files.reduce((s, f) => s + f.dels, 0);
-
-  container.innerHTML = '';
-
-  // Left sidebar: file browser
-  const sidebar = document.createElement('div');
-  sidebar.className = 'diff-sidebar';
-  const sbHdr = document.createElement('div');
-  sbHdr.className = 'diff-sidebar-header';
-  sbHdr.innerHTML = `<strong>${files.length}</strong> file${files.length === 1 ? '' : 's'} · <span class="stat-add">+${totalAdd}</span> <span class="stat-del">-${totalDel}</span>`;
-  sidebar.appendChild(sbHdr);
-
-  const listEl = document.createElement('div');
-  listEl.className = 'diff-file-list';
-  files.forEach((f, idx) => {
-    const item = document.createElement('div');
-    item.className = `diff-file-item ${idx === state.selectedDiffFile ? 'active' : ''}`;
-    const { dir, name } = splitFilePath(f.path);
-    const badges = [
-      f.isNew ? '<span class="diff-badge new">NEW</span>' : '',
-      f.isDeleted ? '<span class="diff-badge del">DEL</span>' : '',
-      f.isLock ? '<span class="diff-badge lock">LOCK</span>' : '',
-    ].filter(Boolean).join('');
-    item.title = f.path;
-    item.innerHTML = `
-      <div class="diff-file-item-name">${esc(name)}</div>
-      ${dir ? `<div class="diff-file-item-dir">${esc(dir)}</div>` : ''}
-      <div class="diff-file-item-meta">
-        ${f.adds ? `<span class="stat-add">+${f.adds}</span>` : ''}
-        ${f.dels ? `<span class="stat-del">-${f.dels}</span>` : ''}
-        ${badges}
-      </div>
-    `;
-    item.onclick = () => {
-      state.selectedDiffFile = idx;
-      renderDiffView();
-    };
-    listEl.appendChild(item);
-  });
-  sidebar.appendChild(listEl);
-
-  // Right pane: selected file diff
-  const f = files[state.selectedDiffFile];
-  const pane = document.createElement('div');
-  pane.className = 'diff-pane';
-
-  const paneHdr = document.createElement('div');
-  paneHdr.className = 'diff-pane-header';
-  const hdrBadges = [
-    f.isNew ? '<span class="diff-badge new">NEW</span>' : '',
-    f.isDeleted ? '<span class="diff-badge del">DEL</span>' : '',
-    f.isLock ? '<span class="diff-badge lock">LOCKFILE</span>' : '',
-  ].filter(Boolean).join(' ');
-  paneHdr.innerHTML = `
-    <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(f.path)} ${hdrBadges}</span>
-    <span class="diff-file-stats">
-      ${f.adds ? `<span class="stat-add">+${f.adds}</span>` : ''}
-      ${f.dels ? `<span class="stat-del">-${f.dels}</span>` : ''}
-    </span>
-  `;
-  pane.appendChild(paneHdr);
-
-  const paneBody = document.createElement('div');
-  paneBody.className = 'diff-pane-body';
-
-  if (f.isUntracked) {
-    paneBody.innerHTML = `<pre class="code-view" style="max-height:none;border:none;border-radius:0;">${esc(f.rawText)}</pre>`;
-  } else {
-    const table = document.createElement('table');
-    table.className = 'diff-table';
-    const lang = detectLang(f.path);
-
-    // Pure new files render full-width even in split mode (no wasted blank left pane).
-    const useSplit = state.diffMode === 'split' && !f.isNew;
-
-    if (useSplit) {
-      let html = '<colgroup><col class="col-ln"><col class="col-code"><col class="col-ln"><col class="col-code"></colgroup>';
-      for (const h of f.hunks) {
-        html += `<tr class="hunk-row"><td colspan="4">${esc(h.header)}</td></tr>`;
-        for (const r of buildSplitRows(h)) {
-          html += `<tr>
-            <td class="ln">${r.oldLn}</td>
-            <td class="${r.oldCls}">${highlightLine(r.oldText, lang)}</td>
-            <td class="ln split-mid">${r.newLn}</td>
-            <td class="${r.newCls}">${highlightLine(r.newText, lang)}</td>
-          </tr>`;
-        }
-      }
-      table.innerHTML = html;
-    } else if (f.isNew) {
-      let html = '<colgroup><col class="col-ln"><col class="col-code"></colgroup>';
-      for (const h of f.hunks) {
-        html += `<tr class="hunk-row"><td colspan="2">${esc(h.header)}</td></tr>`;
-        let newLn = h.newStart;
-        for (const l of h.lines) {
-          if (l.type === 'add') {
-            html += `<tr><td class="ln">${newLn++}</td><td class="code-add">${highlightLine(l.text, lang)}</td></tr>`;
-          }
-        }
-      }
-      table.innerHTML = html;
-    } else {
-      let html = '<colgroup><col class="col-ln"><col class="col-ln"><col class="col-code"></colgroup>';
-      for (const h of f.hunks) {
-        html += `<tr class="hunk-row"><td colspan="3">${esc(h.header)}</td></tr>`;
-        let oldLn = h.oldStart;
-        let newLn = h.newStart;
-        for (const l of h.lines) {
-          if (l.type === 'add') {
-            html += `<tr><td class="ln"></td><td class="ln">${newLn++}</td><td class="code-add">+${highlightLine(l.text, lang)}</td></tr>`;
-          } else if (l.type === 'del') {
-            html += `<tr><td class="ln">${oldLn++}</td><td class="ln"></td><td class="code-del">-${highlightLine(l.text, lang)}</td></tr>`;
-          } else if (l.type === 'ctx') {
-            html += `<tr><td class="ln">${oldLn++}</td><td class="ln">${newLn++}</td><td> ${highlightLine(l.text, lang)}</td></tr>`;
-          }
-        }
-      }
-      table.innerHTML = html;
-    }
-    paneBody.appendChild(table);
-  }
-
-  pane.appendChild(paneBody);
-  container.appendChild(sidebar);
-  container.appendChild(pane);
-}
 
 // --- Board Refresh & Render ---
 async function refresh() {
@@ -825,6 +355,7 @@ function renderPills() {
   allPill.textContent = 'All Repos';
   allPill.onclick = () => {
     state.filterProject = '';
+    saveUIPrefs();
     refresh();
   };
   bar.appendChild(allPill);
@@ -839,6 +370,7 @@ function renderPills() {
         return;
       }
       state.filterProject = p.slug;
+      saveUIPrefs();
       refresh();
     };
     bar.appendChild(btn);
@@ -940,6 +472,7 @@ function renderBoard() {
       colEl.onclick = () => {
         state.collapsedCols.delete(col.id);
         if (count === 0) state.expandedEmptyCols.add(col.id);
+        saveUIPrefs();
         renderBoard();
       };
       colEl.addEventListener('dragover', (e) => {
@@ -970,6 +503,7 @@ function renderBoard() {
       e.stopPropagation();
       state.collapsedCols.add(col.id);
       state.expandedEmptyCols.delete(col.id);
+      saveUIPrefs();
       renderBoard();
     };
     const body = colEl.querySelector('.column-body');
@@ -1468,278 +1002,6 @@ async function loadLog(taskId) {
   }
 }
 
-// --- Embedded Terminal (xterm.js + Go PTY) ---
-const termState = {
-  term: null,
-  fit: null,
-  resizeObserver: null,
-  resizeTimer: null,
-  activeTaskId: null,
-  role: 'agent', // 'agent' | 'shell'
-  label: '',
-  running: false,
-  activeRoles: new Set(),
-};
-
-function decodeBase64Bytes(b64) {
-  if (!b64) return new Uint8Array(0);
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function updateTermRoleButtons(role = termState.role) {
-  const agentBtn = document.getElementById('btn-term-launch-agent');
-  const shellBtn = document.getElementById('btn-term-restart');
-  const agentGroup = document.getElementById('term-group-agent');
-  const shellGroup = document.getElementById('term-group-shell');
-  const agentClose = document.getElementById('btn-term-close-agent');
-  const shellClose = document.getElementById('btn-term-close-shell');
-  const agentActive = termState.activeRoles.has('agent');
-  const shellActive = termState.activeRoles.has('shell');
-  if (agentBtn) {
-    agentBtn.classList.toggle('btn-primary', role === 'agent');
-    agentBtn.classList.toggle('btn-secondary', role !== 'agent');
-  }
-  if (agentClose) {
-    agentClose.classList.toggle('btn-primary', role === 'agent');
-    agentClose.classList.toggle('btn-secondary', role !== 'agent');
-  }
-  if (shellBtn) {
-    shellBtn.classList.toggle('btn-primary', role === 'shell');
-    shellBtn.classList.toggle('btn-secondary', role !== 'shell');
-  }
-  if (shellClose) {
-    shellClose.classList.toggle('btn-primary', role === 'shell');
-    shellClose.classList.toggle('btn-secondary', role !== 'shell');
-  }
-  if (agentGroup) agentGroup.classList.toggle('is-active', agentActive);
-  if (shellGroup) shellGroup.classList.toggle('is-active', shellActive);
-  if (agentClose) agentClose.classList.toggle('hidden', !agentActive);
-  if (shellClose) shellClose.classList.toggle('hidden', !shellActive);
-}
-
-async function syncTermActiveRoles(taskId) {
-  if (!api() || !taskId) {
-    termState.activeRoles = new Set();
-    updateTermRoleButtons();
-    return;
-  }
-  try {
-    const roles = await api().GetTaskTerminalRoles(taskId);
-    if (state.currentTaskId !== taskId) return;
-    termState.activeRoles = new Set(roles || []);
-    updateTermRoleButtons();
-  } catch {
-    // Ignore transient errors while refreshing role state
-  }
-}
-
-function setTermStatus(label, running, sessionLabel = '') {
-  const badge = document.getElementById('td-term-status');
-  if (badge) {
-    badge.textContent = sessionLabel ? `${sessionLabel} · ${label}` : label;
-    badge.className = `status-badge ${running ? 'status-running' : 'status-todo'}`;
-  }
-  termState.running = !!running;
-  if (sessionLabel) termState.label = sessionLabel;
-}
-
-function ensureTerminalInstance() {
-  if (termState.term) return true;
-  if (typeof window.Terminal !== 'function') {
-    toast('xterm.js failed to load', 'error');
-    return false;
-  }
-  const container = document.getElementById('td-term-container');
-  const term = new window.Terminal({
-    cursorBlink: true,
-    fontSize: 13,
-    fontFamily: "'FiraMono Nerd Font Mono', 'JetBrainsMono Nerd Font Mono', 'MesloLGS NF', 'Hack Nerd Font Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Symbols Nerd Font Mono', monospace",
-    scrollback: 5000,
-    theme: {
-      background: '#0d1117',
-      foreground: '#e6edf3',
-      cursor: '#58a6ff',
-      selectionBackground: 'rgba(88, 166, 255, 0.3)',
-    },
-  });
-  let fit = null;
-  if (window.FitAddon && typeof window.FitAddon.FitAddon === 'function') {
-    fit = new window.FitAddon.FitAddon();
-    term.loadAddon(fit);
-  }
-  term.open(container);
-
-  // Copy/paste keybindings (Ctrl+Shift+C / Ctrl+Shift+V, Cmd+C / Cmd+V,
-  // and Ctrl+C when text is selected so bare Ctrl+C still sends SIGINT).
-  term.attachCustomKeyEventHandler((ev) => {
-    if (ev.type !== 'keydown') return true;
-    const key = ev.key.toLowerCase();
-    const isCopy =
-      ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && key === 'c') ||
-      (ev.metaKey && !ev.ctrlKey && !ev.shiftKey && key === 'c') ||
-      (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && key === 'c' && term.hasSelection());
-    if (isCopy) {
-      const sel = term.getSelection();
-      if (sel) {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(sel).catch(() => {});
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = sel;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          try { document.execCommand('copy'); } catch {}
-          ta.remove();
-        }
-      }
-      return false;
-    }
-    const isPaste =
-      ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && key === 'v') ||
-      (ev.metaKey && !ev.ctrlKey && !ev.shiftKey && key === 'v');
-    if (isPaste && navigator.clipboard && navigator.clipboard.readText) {
-      navigator.clipboard.readText().then((txt) => {
-        if (txt && termState.running && state.currentTaskId) {
-          api()?.WriteTaskTerminal(state.currentTaskId, termState.role, txt).catch(() => {});
-        }
-      }).catch(() => {});
-      return false;
-    }
-    return true;
-  });
-
-  // Allow right-click copy when there is a selection.
-  container.addEventListener('contextmenu', (ev) => {
-    const sel = term.getSelection();
-    if (!sel) return;
-    ev.preventDefault();
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(sel).then(() => toast('Copied selection', 'info')).catch(() => {});
-    }
-  });
-
-  term.onData((data) => {
-    if (!termState.running || !state.currentTaskId) return;
-    api()?.WriteTaskTerminal(state.currentTaskId, termState.role, data).catch(() => {});
-  });
-
-  const scheduleResize = () => {
-    clearTimeout(termState.resizeTimer);
-    termState.resizeTimer = setTimeout(() => {
-      if (!document.getElementById('tab-terminal')?.classList.contains('active')) return;
-      if (termState.fit) {
-        try { termState.fit.fit(); } catch {}
-      }
-      if (termState.running && state.currentTaskId && termState.term) {
-        api()?.ResizeTaskTerminal(state.currentTaskId, termState.role, termState.term.cols, termState.term.rows).catch(() => {});
-      }
-    }, 60);
-  };
-
-  if (typeof ResizeObserver === 'function') {
-    termState.resizeObserver = new ResizeObserver(scheduleResize);
-    termState.resizeObserver.observe(container);
-  }
-  window.addEventListener('resize', scheduleResize);
-
-  termState.term = term;
-  termState.fit = fit;
-  return true;
-}
-
-function showTermEmptyState(show) {
-  const emptyEl = document.getElementById('td-term-empty');
-  if (emptyEl) emptyEl.classList.toggle('hidden', !show);
-  if (show) {
-    const cwdEl = document.getElementById('td-term-cwd');
-    if (cwdEl) cwdEl.textContent = '';
-    termState.label = '';
-    setTermStatus('Idle', false, '');
-  }
-}
-
-async function openTerminalTab(taskId) {
-  if (!api() || !taskId) {
-    showTermEmptyState(true);
-    return;
-  }
-  termState.activeTaskId = taskId;
-  try {
-    const roles = await api().GetTaskTerminalRoles(taskId);
-    if (state.currentTaskId !== taskId) return;
-    termState.activeRoles = new Set(roles || []);
-    if (termState.activeRoles.has('agent')) {
-      updateTermRoleButtons('agent');
-      openEmbeddedTerminal(taskId, 'agent');
-    } else if (termState.activeRoles.has('shell')) {
-      updateTermRoleButtons('shell');
-      openEmbeddedTerminal(taskId, 'shell');
-    } else {
-      updateTermRoleButtons(termState.role);
-      showTermEmptyState(true);
-    }
-  } catch {
-    updateTermRoleButtons(termState.role);
-    showTermEmptyState(true);
-  }
-}
-
-async function openEmbeddedTerminal(taskId, role = 'agent') {
-  showTermEmptyState(false);
-  if (!api() || !ensureTerminalInstance()) return;
-  const targetRole = role === 'shell' ? 'shell' : 'agent';
-  termState.activeTaskId = taskId;
-  termState.role = targetRole;
-  updateTermRoleButtons(targetRole);
-  const cwdEl = document.getElementById('td-term-cwd');
-
-  // Preload bundled Nerd Font symbols so eza icons render immediately.
-  if (document.fonts && typeof document.fonts.load === 'function') {
-    document.fonts.load('13px "Symbols Nerd Font Mono"').catch(() => {});
-  }
-
-  // Allow layout flex pass before measuring columns/rows.
-  await new Promise(r => requestAnimationFrame(r));
-  if (termState.fit) {
-    try { termState.fit.fit(); } catch {}
-  }
-  const cols = termState.term.cols || 80;
-  const rows = termState.term.rows || 24;
-
-  setTermStatus(targetRole === 'agent' ? 'Connecting to agent...' : 'Connecting to shell...', false, '');
-  try {
-    const snap = targetRole === 'agent'
-      ? await api().LaunchAgentTerminal(taskId, cols, rows)
-      : await api().StartTaskTerminal(taskId, cols, rows);
-
-    if (termState.activeTaskId !== taskId || termState.role !== targetRole) return;
-    if (cwdEl) cwdEl.textContent = snap.cwd || '';
-    termState.term.reset();
-    if (snap.buffer_b64) {
-      termState.term.write(decodeBase64Bytes(snap.buffer_b64));
-    }
-    const label = snap.label || (snap.is_agent ? 'Agent' : 'Shell');
-    if (snap.running) {
-      termState.activeRoles.add(targetRole);
-      setTermStatus('Running', true, label);
-    } else {
-      termState.activeRoles.delete(targetRole);
-      setTermStatus(`Exited (${snap.exit_code})`, false, label);
-    }
-    updateTermRoleButtons(targetRole);
-    syncTermActiveRoles(taskId);
-    termState.term.focus();
-  } catch (err) {
-    setTermStatus('Error', false, '');
-    termState.term.writeln(`\r\n[kabanx] Failed to open ${targetRole}: ${err}`);
-    toast(`Terminal error: ${err}`, 'error');
-  }
-}
 
 // --- Repo Modal ---
 function openRepoModal(existing = null) {
@@ -2647,10 +1909,29 @@ function bindEvents() {
     });
   });
 
-  // Escape closes topmost modal
+  // Escape closes only the topmost visible modal
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      document.querySelectorAll('.modal-overlay:not(.hidden)').forEach(m => m.classList.add('hidden'));
+      const openModals = document.querySelectorAll('.modal-overlay:not(.hidden)');
+      if (openModals.length > 0) {
+        openModals[openModals.length - 1].classList.add('hidden');
+      }
+      return;
+    }
+    const target = e.target;
+    const tag = target && target.tagName ? target.tagName.toLowerCase() : '';
+    const inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable) || (target && target.closest && target.closest('.xterm'));
+    if (inEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector('.modal-overlay:not(.hidden)')) return;
+    if (e.key === 'n') {
+      e.preventDefault();
+      openCreateTaskModal();
+    } else if (e.key === '/') {
+      e.preventDefault();
+      document.getElementById('board-search')?.focus();
+    } else if (e.key === 'r') {
+      e.preventDefault();
+      refresh();
     }
   });
 
@@ -2674,6 +1955,7 @@ function bindEvents() {
   };
   document.getElementById('btn-filter-hide-done').onclick = (e) => {
     state.hideDone = !state.hideDone;
+    saveUIPrefs();
     e.currentTarget.classList.toggle('toggle-on', state.hideDone);
     renderBoard();
   };
@@ -2956,6 +2238,7 @@ function bindEvents() {
   // Diff & Merge
   document.getElementById('btn-diff-mode').onclick = () => {
     state.diffMode = state.diffMode === 'split' ? 'unified' : 'split';
+    saveUIPrefs();
     renderDiffView();
   };
   document.getElementById('btn-refresh-diff').onclick = () => state.currentTaskId && loadDiff(state.currentTaskId);
@@ -3217,6 +2500,7 @@ function bindEvents() {
   };
   document.getElementById('repo-select').addEventListener('change', (e) => {
     state.filterProject = e.target.value;
+    saveUIPrefs();
     refresh();
   });
   document.getElementById('btn-edit-selected-repo').onclick = () => {
@@ -3289,7 +2573,38 @@ function subscribeRuntimeEvents() {
   }
 }
 
+const UI_PREFS_KEY = 'kabanx.uiPrefs';
+
+function loadUIPrefs() {
+  try {
+    const raw = localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) return;
+    const prefs = JSON.parse(raw);
+    if (typeof prefs.hideDone === 'boolean') state.hideDone = prefs.hideDone;
+    if (prefs.diffMode === 'split' || prefs.diffMode === 'unified') state.diffMode = prefs.diffMode;
+    if (typeof prefs.filterProject === 'string') state.filterProject = prefs.filterProject;
+    if (Array.isArray(prefs.collapsedCols)) {
+      state.collapsedCols = new Set(prefs.collapsedCols);
+    }
+  } catch {}
+}
+
+function saveUIPrefs() {
+  try {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({
+      hideDone: state.hideDone,
+      diffMode: state.diffMode,
+      filterProject: state.filterProject,
+      collapsedCols: Array.from(state.collapsedCols),
+    }));
+  } catch {}
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  loadUIPrefs();
+  initTerminal({ api, state, toast });
+  const hideDoneBtn = document.getElementById('btn-filter-hide-done');
+  if (hideDoneBtn) hideDoneBtn.classList.toggle('toggle-on', state.hideDone);
   bindEvents();
   subscribeRuntimeEvents();
   refresh();
