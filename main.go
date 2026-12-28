@@ -24,6 +24,9 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed build/appicon.png
+var appIcon []byte
+
 func main() {
 	// Subcommand dispatch BEFORE initializing the Wails window.
 	if len(os.Args) > 1 {
@@ -85,6 +88,7 @@ func main() {
 			app,
 		},
 		Linux: &linux.Options{
+			Icon:                appIcon,
 			WindowIsTranslucent: false,
 		},
 		Mac: &mac.Options{
