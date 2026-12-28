@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -464,7 +466,60 @@ func (a *App) GetTaskLog(taskID string) (string, error) {
 	return provider.StripANSI(string(data)), nil
 }
 
+func (a *App) ListTaskLogs(taskID string) ([]int, error) {
+	if taskID == "" || strings.ContainsAny(taskID, `/\.*?[]`) {
+		return nil, fmt.Errorf("invalid task ID %q", taskID)
+	}
+	logsDir := paths.LogsDir()
+	prefix := taskID + "-attempt-"
+	matches, err := filepath.Glob(filepath.Join(logsDir, prefix+"*.log"))
+	if err != nil || len(matches) == 0 {
+		return []int{}, err
+	}
+	var attempts []int
+	for _, m := range matches {
+		base := filepath.Base(m)
+		if !strings.HasPrefix(base, prefix) || !strings.HasSuffix(base, ".log") {
+			continue
+		}
+		numStr := strings.TrimSuffix(strings.TrimPrefix(base, prefix), ".log")
+		if n, nErr := strconv.Atoi(numStr); nErr == nil {
+			attempts = append(attempts, n)
+		}
+	}
+	sort.Ints(attempts)
+	return attempts, nil
+}
+
+func (a *App) GetTaskLogAttempt(taskID string, attempt int) (string, error) {
+	if taskID == "" || strings.ContainsAny(taskID, `/\.*?[]`) {
+		return "", fmt.Errorf("invalid task ID %q", taskID)
+	}
+	if attempt <= 0 {
+		return "", fmt.Errorf("invalid attempt %d", attempt)
+	}
+	path := filepath.Join(paths.LogsDir(), fmt.Sprintf("%s-attempt-%d.log", taskID, attempt))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return provider.StripANSI(string(data)), nil
+}
+
+func (a *App) ResetTaskAttempts(taskID string) (*store.Task, error) {
+	t, err := a.store.ResetTaskAttempts(taskID)
+	if err != nil {
+		return nil, err
+	}
+	a.emitBoard()
+	return t, nil
+}
+
 func (a *App) MergeTask(taskID string) (string, error) {
+	return a.MergeTaskWithStrategy(taskID, "merge")
+}
+
+func (a *App) MergeTaskWithStrategy(taskID, strategy string) (string, error) {
 	detail, err := a.store.GetTaskDetail(taskID)
 	if err != nil {
 		return "", err
@@ -477,7 +532,7 @@ func (a *App) MergeTask(taskID string) (string, error) {
 	if detail.Task.WorktreePath != nil {
 		wtPath = *detail.Task.WorktreePath
 	}
-	out, err := gitutil.MergeTaskBranch(detail.Project.RepoPath, detail.Project.BaseBranch, wtPath, branch)
+	out, err := gitutil.MergeTaskBranchWithStrategy(detail.Project.RepoPath, detail.Project.BaseBranch, wtPath, branch, strategy)
 	if err != nil {
 		return "", err
 	}
@@ -619,6 +674,10 @@ func (a *App) CommitTaskChanges(taskID, message string) (string, error) {
 }
 
 func (a *App) PushAndCreatePR(taskID, title, body string) (string, error) {
+	return a.PushAndCreatePRWithDraft(taskID, title, body, false)
+}
+
+func (a *App) PushAndCreatePRWithDraft(taskID, title, body string, draft bool) (string, error) {
 	detail, err := a.store.GetTaskDetail(taskID)
 	if err != nil {
 		return "", err
@@ -641,7 +700,7 @@ func (a *App) PushAndCreatePR(taskID, title, body string) (string, error) {
 			body = detail.Task.Body
 		}
 	}
-	prURL, msg, err := gitutil.PushAndCreatePR(wtPath, detail.Project.BaseBranch, branch, title, body)
+	prURL, msg, err := gitutil.PushAndCreatePRWithOptions(wtPath, detail.Project.BaseBranch, branch, title, body, draft)
 	if err != nil {
 		return "", err
 	}

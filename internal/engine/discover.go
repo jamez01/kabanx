@@ -540,8 +540,8 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	} else if discProvID == "" {
 		discProvID = aiCfg.WorkerProvider
 	}
-	discModel := ""
-	if discProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
+	discModel := strings.TrimSpace(aiCfg.DiscoverModel)
+	if discModel == "" && discProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
 		discModel = aiCfg.WorkerModel
 	}
 	args := provider.BuildArgs(discProvID, provider.RunSpec{

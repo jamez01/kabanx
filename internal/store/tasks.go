@@ -1048,6 +1048,22 @@ func (s *Store) ListEvents(limit int) ([]Event, error) {
 	return out, rows.Err()
 }
 
+// ResetTaskAttempts resets a task's attempt counter to 0 and records an event.
+func (s *Store) ResetTaskAttempts(taskID string) (*Task, error) {
+	now := nowUnix()
+	res, err := s.db.Exec(`UPDATE tasks SET attempts = 0, updated_at = ? WHERE id = ?`, now, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, sql.ErrNoRows
+	}
+	_ = s.LogEvent(&taskID, "updated", map[string]any{
+		"note": "attempts counter reset to 0",
+	})
+	return s.GetTask(taskID)
+}
+
 func (s *Store) DeleteTask(taskID string) error {
 	res, err := s.db.Exec(`DELETE FROM tasks WHERE id = ?`, taskID)
 	if err != nil {

@@ -272,6 +272,11 @@ func (e *Engine) loop(ctx context.Context) {
 			paused := e.paused
 			e.mu.Unlock()
 			if !paused {
+				if syncState, sErr := e.store.GetGitHubSyncState(); sErr == nil && syncState.PollIntervalSec > 0 {
+					if time.Now().Unix()-syncState.LastCheckedAt < int64(syncState.PollIntervalSec) {
+						continue
+					}
+				}
 				go func() {
 					_, _, _ = e.PollGitHubOnce(ctx)
 				}()
@@ -767,8 +772,8 @@ Board state:
 	if mgrProvID == provider.IDClaude && claudePath != "" {
 		mgrBin = claudePath
 	}
-	mgrModel := ""
-	if mgrProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
+	mgrModel := strings.TrimSpace(aiCfg.ManagerModel)
+	if mgrModel == "" && mgrProvID == strings.ToLower(strings.TrimSpace(aiCfg.WorkerProvider)) {
 		mgrModel = aiCfg.WorkerModel
 	}
 	mgrArgs := provider.BuildArgs(mgrProvID, provider.RunSpec{

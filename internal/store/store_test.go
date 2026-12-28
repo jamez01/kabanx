@@ -327,3 +327,26 @@ func TestAIConfigDisabledAndTaskAgentFields(t *testing.T) {
 		t.Fatalf("expected cleared agent_effort=nil, got %v", *updated.AgentEffort)
 	}
 }
+
+func TestResetTaskAttempts(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "reset.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.CreateProject(CreateProjectInput{Name: "Proj", RepoPath: "/tmp/proj"}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(CreateTaskInput{ProjectSlug: "proj", Title: "Retry me", Status: StatusReady})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimTask(task.ID)
+	if err != nil || claimed.Attempts != 1 {
+		t.Fatalf("expected attempts=1, got %v (err=%v)", claimed, err)
+	}
+	reset, err := s.ResetTaskAttempts(task.ID)
+	if err != nil || reset.Attempts != 0 {
+		t.Fatalf("expected attempts=0 after reset, got %v (err=%v)", reset, err)
+	}
+}
