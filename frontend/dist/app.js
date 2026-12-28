@@ -2932,8 +2932,10 @@ function bindEvents() {
   // Delete Task
   document.getElementById('btn-delete-task').onclick = async () => {
     if (!state.currentTaskId) return;
+    const taskId = state.currentTaskId;
+    if (!window.confirm(`Delete task ${taskId}? This cannot be undone.`)) return;
     try {
-      await api().DeleteTask(state.currentTaskId);
+      await api().DeleteTask(taskId);
       document.getElementById('task-modal').classList.add('hidden');
       toast('Task deleted', 'ok');
       refresh();
@@ -3044,9 +3046,11 @@ function bindEvents() {
 
   document.getElementById('btn-delete-repo').onclick = async () => {
     if (!state.editingRepoSlug) return;
+    const slug = state.editingRepoSlug;
+    if (!window.confirm(`Remove repository "${slug}" and cascade-delete all of its tasks from kabanx? (Files on disk will not be touched.)`)) return;
     try {
-      await api().DeleteProject(state.editingRepoSlug);
-      if (state.filterProject === state.editingRepoSlug) state.filterProject = '';
+      await api().DeleteProject(slug);
+      if (state.filterProject === slug) state.filterProject = '';
       document.getElementById('repo-modal').classList.add('hidden');
       toast('Repository removed', 'ok');
       refresh();
@@ -3233,7 +3237,7 @@ function bindEvents() {
     btn.disabled = true;
     btn.textContent = 'Generating...';
     box.classList.remove('hidden');
-    box.innerHTML = '<div class="meta-text">Asking Claude to summarize your board...</div>';
+    box.innerHTML = '<div class="meta-text">Generating AI board brief...</div>';
     try {
       const md = await api().GenerateAIBrief();
       state.lastAIBrief = md;

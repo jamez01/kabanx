@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -41,6 +42,13 @@ type Diagnostics struct {
 	MaxWorkers int    `json:"max_workers"`
 }
 
+type aheadCacheEntry struct {
+	count int
+	at    time.Time
+}
+
+const aheadCacheTTL = 5 * time.Second
+
 type App struct {
 	ctx        context.Context
 	store      *store.Store
@@ -49,6 +57,85 @@ type App struct {
 	dbPath     string
 	lockPath   string
 	maxWorkers int
+	aheadMu    sync.Mutex
+	aheadCache map[string]aheadCacheEntry
+}
+
+func (a *App) invalidateAheadCache(taskID string) {
+	a.aheadMu.Lock()
+	if a.aheadCache != nil {
+		if taskID == "" {
+			clear(a.aheadCache)
+		} else {
+			delete(a.aheadCache, taskID)
+		}
+	}
+	a.aheadMu.Unlock()
+}
+
+func (a *App) computeUnmergedCommits(tasks []store.Task, projBase map[string]string) map[string]int {
+	type workItem struct {
+		id         string
+		wtPath     string
+		baseBranch string
+	}
+	now := time.Now()
+	unmerged := make(map[string]int)
+	var misses []workItem
+
+	a.aheadMu.Lock()
+	if a.aheadCache == nil {
+		a.aheadCache = make(map[string]aheadCacheEntry)
+	}
+	for _, t := range tasks {
+		if t.Status == store.StatusDone || t.Status == store.StatusIgnored {
+			continue
+		}
+		if t.WorktreePath == nil || *t.WorktreePath == "" {
+			continue
+		}
+		if ent, ok := a.aheadCache[t.ID]; ok && now.Sub(ent.at) < aheadCacheTTL {
+			if ent.count > 0 {
+				unmerged[t.ID] = ent.count
+			}
+			continue
+		}
+		misses = append(misses, workItem{
+			id:         t.ID,
+			wtPath:     *t.WorktreePath,
+			baseBranch: projBase[t.ProjectSlug],
+		})
+	}
+	a.aheadMu.Unlock()
+
+	if len(misses) == 0 {
+		return unmerged
+	}
+
+	const maxParallel = 4
+	sem := make(chan struct{}, maxParallel)
+	var wg sync.WaitGroup
+	var resMu sync.Mutex
+
+	for _, item := range misses {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(it workItem) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ahead := gitutil.CountAheadCommits(it.wtPath, it.baseBranch)
+			resMu.Lock()
+			if ahead > 0 {
+				unmerged[it.id] = ahead
+			}
+			resMu.Unlock()
+			a.aheadMu.Lock()
+			a.aheadCache[it.id] = aheadCacheEntry{count: ahead, at: time.Now()}
+			a.aheadMu.Unlock()
+		}(item)
+	}
+	wg.Wait()
+	return unmerged
 }
 
 func NewApp(s *store.Store, dbPath, lockPath string, maxWorkers int) *App {
@@ -111,18 +198,7 @@ func (a *App) GetBoard(projectSlug string) (*BoardSnapshot, error) {
 	for _, p := range projects {
 		projBase[p.Slug] = p.BaseBranch
 	}
-	unmerged := make(map[string]int)
-	for _, t := range tasks {
-		if t.Status == store.StatusDone || t.Status == store.StatusIgnored {
-			continue
-		}
-		if t.WorktreePath == nil || *t.WorktreePath == "" {
-			continue
-		}
-		if ahead := gitutil.CountAheadCommits(*t.WorktreePath, projBase[t.ProjectSlug]); ahead > 0 {
-			unmerged[t.ID] = ahead
-		}
-	}
+	unmerged := a.computeUnmergedCommits(tasks, projBase)
 	return &BoardSnapshot{
 		Projects:        projects,
 		Tasks:           tasks,
@@ -416,6 +492,7 @@ func (a *App) MergeTask(taskID string) (string, error) {
 	if err != nil {
 		return out, err
 	}
+	a.invalidateAheadCache(taskID)
 	a.engine.StopTaskSessions(taskID)
 	a.emitBoard()
 	a.engine.TriggerTick()
@@ -536,6 +613,7 @@ func (a *App) CommitTaskChanges(taskID, message string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	a.invalidateAheadCache(taskID)
 	a.emitBoard()
 	return out, nil
 }

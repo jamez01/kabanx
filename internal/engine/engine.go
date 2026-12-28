@@ -658,7 +658,7 @@ func (e *Engine) EffectiveAllowedTools(role, projectTools string, extra *string)
 	if extra != nil {
 		extraStr = *extra
 	}
-	return mergeToolLists(globalForRole, projectTools, extraStr, "mcp__kabanx__*", wildcards)
+	return store.MergeToolLists(globalForRole, projectTools, extraStr, "mcp__kabanx__*", wildcards)
 }
 
 // CorePromptPreview returns a read-only summary of the built-in context prompt
@@ -1124,32 +1124,6 @@ func formatPermissionRequest(denials []provider.PermissionDenial) (string, strin
 	}
 	reason := "Permission needed to continue:\n" + strings.Join(lines, "\n") + "\n\nApprove the requested tool permission(s) below (or reply with guidance) to resume."
 	return reason, strings.Join(patterns, ",")
-}
-
-func mergeAllowedTools(projectTools string, extra *string) string {
-	base := strings.TrimSpace(projectTools)
-	if base == "" {
-		base = store.DefaultAllowedTools
-	}
-	if extra == nil || strings.TrimSpace(*extra) == "" {
-		return base
-	}
-	return mergeToolLists(base, *extra)
-}
-
-func mergeToolLists(parts ...string) string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, group := range parts {
-		for _, part := range strings.Split(group, ",") {
-			p := strings.TrimSpace(part)
-			if p != "" && !seen[p] {
-				seen[p] = true
-				out = append(out, p)
-			}
-		}
-	}
-	return strings.Join(out, ",")
 }
 
 func lastNonEmptyLine(s string) string {
