@@ -43,7 +43,9 @@ type Engine struct {
 	mu         sync.Mutex
 	paused     bool
 	maxWorkers int
-	running       map[string]bool               // taskID -> true
+	running       map[string]bool               // taskID -> true (actively running tasks only)
+	runGen        map[string]uint64             // taskID -> dispatch generation
+	nextRunGen    uint64                        // monotonic counter for runGen
 	workerCancels map[string]context.CancelFunc // taskID -> cancel func
 	lastTickAt    int64
 	lastMsg    string
@@ -76,6 +78,7 @@ func New(s *store.Store, dbPath string, maxWorkers int, onChange func(eventName 
 		paused:     false,
 		maxWorkers: maxWorkers,
 		running:       make(map[string]bool),
+		runGen:        make(map[string]uint64),
 		workerCancels: make(map[string]context.CancelFunc),
 		claudePath:    claudePath,
 		wakeCh:        make(chan struct{}, 1),
@@ -137,9 +140,42 @@ func (e *Engine) StopTaskSessions(taskID string) {
 	}
 }
 
+// releaseInactiveRunners frees runner slots for tasks that have already left
+// 'running' status (e.g. moved to review, blocked, waiting, ready, or done)
+// without closing their interactive terminal sessions.
+func (e *Engine) releaseInactiveRunners() {
+	type runnerEntry struct {
+		id  string
+		gen uint64
+	}
+	e.mu.Lock()
+	entries := make([]runnerEntry, 0, len(e.running))
+	for id := range e.running {
+		entries = append(entries, runnerEntry{id: id, gen: e.runGen[id]})
+	}
+	e.mu.Unlock()
+
+	released := false
+	for _, ent := range entries {
+		if t, err := e.store.GetTask(ent.id); err == nil && t.Status != store.StatusRunning {
+			e.mu.Lock()
+			if e.running[ent.id] && e.runGen[ent.id] == ent.gen {
+				delete(e.running, ent.id)
+				released = true
+			}
+			e.mu.Unlock()
+		}
+	}
+	if released {
+		e.emit("engine:status")
+	}
+}
+
 // reapDoneSessions stops workers and terminals for any task that was marked done
-// externally (for example, via the MCP CLI subprocess).
+// externally (for example, via the MCP CLI subprocess), and frees runner slots
+// for any task that is no longer running.
 func (e *Engine) reapDoneSessions() {
+	e.releaseInactiveRunners()
 	seen := make(map[string]bool)
 	e.mu.Lock()
 	tm := e.term
@@ -416,6 +452,7 @@ func (e *Engine) checkScheduledDiscovery(ctx context.Context) {
 }
 
 func (e *Engine) tick(ctx context.Context) {
+	e.releaseInactiveRunners()
 	e.mu.Lock()
 	paused := e.paused
 	maxWorkers := e.maxWorkers
@@ -568,11 +605,14 @@ func (e *Engine) tick(ctx context.Context) {
 		e.emit("engine:status")
 
 		e.mu.Lock()
+		e.nextRunGen++
+		gen := e.nextRunGen
 		e.running[claimed.ID] = true
+		e.runGen[claimed.ID] = gen
 		e.mu.Unlock()
 
 		e.wg.Add(1)
-		go e.runWorker(ctx, claudePath, proj, *claimed)
+		go e.runWorker(ctx, claudePath, proj, *claimed, gen)
 	}
 }
 
@@ -817,7 +857,7 @@ Board state:
 	return nil, "Manager pass completed; using deterministic order for remaining slots"
 }
 
-func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj store.Project, task store.Task) {
+func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj store.Project, task store.Task, gen uint64) {
 	ctx, cancelWorker := context.WithCancel(parentCtx)
 	e.mu.Lock()
 	e.workerCancels[task.ID] = cancelWorker
@@ -827,8 +867,11 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	defer cancelWorker()
 	defer func() {
 		e.mu.Lock()
-		delete(e.running, task.ID)
-		delete(e.workerCancels, task.ID)
+		if e.runGen[task.ID] == gen {
+			delete(e.running, task.ID)
+			delete(e.runGen, task.ID)
+			delete(e.workerCancels, task.ID)
+		}
 		e.mu.Unlock()
 		e.emit("board:updated")
 		e.emit("engine:status")

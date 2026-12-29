@@ -98,9 +98,10 @@ func TestOrphanRecoveryAndCancelWorker(t *testing.T) {
 	proj, _ := s.GetProject("demo")
 	eng.mu.Lock()
 	eng.running[claimed.ID] = true
+	eng.runGen[claimed.ID] = 1
 	eng.mu.Unlock()
 	eng.wg.Add(1)
-	go eng.runWorker(ctx, fakeClaude, *proj, *claimed)
+	go eng.runWorker(ctx, fakeClaude, *proj, *claimed, 1)
 
 	// Wait briefly for streaming output to hit the log file
 	deadline := time.Now().Add(5 * time.Second)
@@ -181,9 +182,10 @@ func TestWorkerPermissionDenialBlocksInsteadOfGivingUp(t *testing.T) {
 	proj, _ := s.GetProject("demo")
 	eng.mu.Lock()
 	eng.running[claimed.ID] = true
+	eng.runGen[claimed.ID] = 1
 	eng.mu.Unlock()
 	eng.wg.Add(1)
-	go eng.runWorker(context.Background(), fakeClaude, *proj, *claimed)
+	go eng.runWorker(context.Background(), fakeClaude, *proj, *claimed, 1)
 	eng.wg.Wait()
 
 	after, err := s.GetTask(claimed.ID)
@@ -301,5 +303,66 @@ func TestLiveWriterKeepsTail(t *testing.T) {
 	_, _ = w.Write([]byte("ABCDEFGHIJKLMNO"))
 	if got := buf.String(); got != "FGHIJKLMNO" {
 		t.Fatalf("expected tail %q after oversized write, got %q", "FGHIJKLMNO", got)
+	}
+}
+
+func TestReleaseInactiveRunnersDoesNotCountOpenTerminals(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "kabanx.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer s.Close()
+
+	if _, err := s.CreateProject(store.CreateProjectInput{
+		Slug: "proj", Name: "Proj", RepoPath: dir, BaseBranch: "main",
+	}); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	reviewTask, err := s.CreateTask(store.CreateTaskInput{
+		ProjectSlug: "proj", Title: "Moved to review", Status: store.StatusReview,
+	})
+	if err != nil {
+		t.Fatalf("create review task: %v", err)
+	}
+	blockedTask, err := s.CreateTask(store.CreateTaskInput{
+		ProjectSlug: "proj", Title: "Blocked task", Status: store.StatusBlocked,
+	})
+	if err != nil {
+		t.Fatalf("create blocked task: %v", err)
+	}
+	runningTask, err := s.CreateTask(store.CreateTaskInput{
+		ProjectSlug: "proj", Title: "Still running", Status: store.StatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("create running task: %v", err)
+	}
+
+	eng := New(s, dbPath, 3, nil)
+	cancelled := map[string]bool{}
+	eng.mu.Lock()
+	eng.running[reviewTask.ID] = true
+	eng.runGen[reviewTask.ID] = 1
+	eng.workerCancels[reviewTask.ID] = func() { cancelled[reviewTask.ID] = true }
+	eng.running[blockedTask.ID] = true
+	eng.runGen[blockedTask.ID] = 2
+	eng.workerCancels[blockedTask.ID] = func() { cancelled[blockedTask.ID] = true }
+	eng.running[runningTask.ID] = true
+	eng.runGen[runningTask.ID] = 3
+	eng.nextRunGen = 3
+	eng.mu.Unlock()
+
+	eng.releaseInactiveRunners()
+
+	snap := eng.Status()
+	if snap.ActiveWorkers != 1 {
+		t.Fatalf("expected ActiveWorkers=1 (only running task), got %d: %+v", snap.ActiveWorkers, snap.RunningTasks)
+	}
+	if snap.RunningTasks[0] != runningTask.ID {
+		t.Fatalf("expected only %s in RunningTasks, got %+v", runningTask.ID, snap.RunningTasks)
+	}
+	if cancelled[reviewTask.ID] || cancelled[blockedTask.ID] {
+		t.Fatalf("expected open terminal sessions for review/blocked tasks NOT to be cancelled: %+v", cancelled)
 	}
 }

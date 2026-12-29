@@ -343,8 +343,10 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 		}
 		e.discMu.Unlock()
 		if errStr == "" {
-			cfg.LastRunAt = now.Unix()
-			_ = e.store.SaveDiscoveryConfig(cfg)
+			if latestCfg, cErr := e.store.GetDiscoveryConfig(); cErr == nil {
+				latestCfg.LastRunAt = now.Unix()
+				_ = e.store.SaveDiscoveryConfig(latestCfg)
+			}
 			_ = e.store.MarkSyncCompleted(mode, customID, now.Unix())
 		}
 		e.emit("discover:status")
@@ -431,30 +433,32 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	existingTasks, _ := e.store.ListTasks("", "")
 
 	// Extract already-tracked GitHub URLs so we never re-create existing items.
-	trackedURLs := make(map[string]bool)
-	for _, t := range existingTasks {
-		parts := []string{t.Title, t.Body}
-		if t.PRURL != nil {
-			parts = append(parts, *t.PRURL)
-		}
-		if t.Summary != nil {
-			parts = append(parts, *t.Summary)
-		}
-		if t.BlockedReason != nil {
-			parts = append(parts, *t.BlockedReason)
-		}
-		for _, field := range strings.Fields(strings.Join(parts, " ")) {
-			cleaned := strings.TrimRight(strings.TrimLeft(field, "(<["), ").,;:]>'\"")
-			if strings.HasPrefix(cleaned, "https://github.com/") {
-				trackedURLs[cleaned] = true
-			}
-		}
-	}
+	// Keep direct URLs (title, body, pr_url) separate from indirect mentions
+	// (summary, blocked_reason) so passing mentions don't suppress PR cards.
+	directTrackedURLs, allTrackedURLs := extractTrackedURLs(existingTasks)
 
 	var ownedGH []ghSearchItem
+	var ghErrs []string
 	if hasGH && ghUser != "" {
-		ownedGH = fetchOwnedGitHubItems(ctx, ghPath, ghUser, trackedURLs)
-		writeLog("Pre-filtered owned GitHub items for @%s: %d new untracked item(s)", ghUser, len(ownedGH))
+		ownedGH, ghErrs = fetchOwnedGitHubItems(ctx, ghPath, ghUser, directTrackedURLs, allTrackedURLs)
+		for _, ge := range ghErrs {
+			writeLog("ERROR: GitHub query failed: %s", ge)
+		}
+		writeLog("Pre-filtered owned GitHub items for @%s: %d new untracked item(s) (%d query error(s))", ghUser, len(ownedGH), len(ghErrs))
+	}
+
+	// If Quick GitHub Sync failed and found nothing, report failure instead of
+	// claiming "no new items" or marking the sync complete.
+	if mode == "github" && len(ghErrs) > 0 && len(ownedGH) == 0 {
+		errMsg := strings.Join(ghErrs, "; ")
+		msg := fmt.Sprintf("Quick GitHub Sync failed (%d query error(s))", len(ghErrs))
+		writeLog("ERROR: %s: %s", msg, errMsg)
+		_ = e.store.LogEvent(nil, "triage_decision", map[string]any{
+			"decision": "github_sync_error",
+			"reason":   errMsg,
+		})
+		finish(msg, errMsg)
+		return
 	}
 
 	// Fast zero-LLM exit for Quick GitHub Sync when nothing new belongs to the user.
@@ -590,12 +594,50 @@ func (e *Engine) runDiscovery(ctx context.Context, cancel context.CancelFunc, cl
 	}
 
 	writeLog("Discovery finished: %s", summary)
+	if len(ghErrs) > 0 {
+		errMsg := strings.Join(ghErrs, "; ")
+		writeLog("WARNING: discovery completed with %d GitHub query error(s): %s", len(ghErrs), errMsg)
+		_ = e.store.LogEvent(nil, "triage_decision", map[string]any{
+			"decision": "github_sync_error",
+			"reason":   errMsg,
+		})
+		finish(summary, errMsg)
+		return
+	}
 	_ = e.store.LogEvent(nil, "triage_decision", map[string]any{
 		"decision": "discover",
 		"reason":   summary,
 	})
 	notify.Send("kabanx: Discovery Complete", "Finished scanning sources and populating the board.")
 	finish("Discovery completed", "")
+}
+
+func extractTrackedURLs(tasks []store.Task) (direct, all map[string]bool) {
+	direct = make(map[string]bool)
+	all = make(map[string]bool)
+	extract := func(dst map[string]bool, parts ...string) {
+		for _, field := range strings.Fields(strings.Join(parts, " ")) {
+			cleaned := strings.TrimRight(strings.TrimLeft(field, "(<["), ").,;:]>'\"")
+			if strings.HasPrefix(cleaned, "https://github.com/") {
+				dst[cleaned] = true
+			}
+		}
+	}
+	for _, t := range tasks {
+		directParts := []string{t.Title, t.Body}
+		if t.PRURL != nil {
+			directParts = append(directParts, *t.PRURL)
+		}
+		extract(direct, directParts...)
+		extract(all, directParts...)
+		if t.Summary != nil {
+			extract(all, *t.Summary)
+		}
+		if t.BlockedReason != nil {
+			extract(all, *t.BlockedReason)
+		}
+	}
+	return direct, all
 }
 
 func buildDiscoveryPrompt(
@@ -684,12 +726,12 @@ func buildDiscoveryPrompt(
 
 	if hasGH {
 		b.WriteString("## GitHub Issues & PRs\n")
-		b.WriteString("Use targeted `gh search` queries (do NOT use broad `--involves @me`):\n")
+		b.WriteString("Use targeted `gh search` queries (do NOT use broad `--involves @me` or list all open PRs):\n")
 		b.WriteString("- `gh search issues --assignee @me --state open --limit 50 --json repository,number,title,url,author,assignees,labels,updatedAt`\n")
-		b.WriteString("- `gh search prs --assignee @me --state open --limit 30 --json repository,number,title,url,author,assignees,reviewDecision,updatedAt`\n")
-		b.WriteString("- `gh search prs --review-requested @me --state open --limit 20 --json repository,number,title,url,author,assignees,reviewDecision,updatedAt`\n")
-		b.WriteString("- `gh search prs --author @me --state open --limit 20 --json repository,number,title,url,author,assignees,reviewDecision,updatedAt`\n")
-		b.WriteString("For repos where `is_primary_owner: true` (or owned by the user on GitHub), you may also check unassigned open issues/PRs in that specific repo (`gh issue list -R owner/repo --state open --assignee ''`).\n")
+		b.WriteString("- `gh search prs --review-requested @me --state open --limit 30 --json repository,number,title,url,author,assignees,updatedAt`\n")
+		b.WriteString("- For each team from `gh api user/teams --jq '.[] | \"\\(.organization.login)/\\(.slug)\"'`: `gh search prs team-review-requested:<org>/<slug> --state open --limit 30 --json repository,number,title,url,author,assignees,updatedAt`\n")
+		b.WriteString("- `gh search prs --author @me --state open --limit 100 --json repository,number,title,url,author,assignees,updatedAt` (skip `[Snyk]` PRs)\n")
+		b.WriteString("For repos where `is_primary_owner: true` (or owned by the user on GitHub), you may also check unassigned open issues in that specific repo (`gh issue list -R owner/repo --state open --assignee ''`).\n")
 		b.WriteString("Map each relevant issue/PR to its matching registered repo (register the local clone if found in the workspace list above).\n\n")
 	} else if cfg.IncludeGitHub {
 		b.WriteString("## GitHub Issues & PRs\nNote: `gh` CLI was not found on PATH. Skip GitHub scanning and note this in your final summary.\n\n")
