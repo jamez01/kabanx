@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,5 +104,99 @@ func TestBuildCustomSyncPrompt(t *testing.T) {
 	}
 	if !strings.Contains(prompt, "Query Linear MCP for assigned issues.") {
 		t.Fatalf("expected prompt to include custom instructions")
+	}
+}
+
+func TestExtractTrackedURLs(t *testing.T) {
+	prURL := "https://github.com/Blueleaf/repo/pull/1"
+	summary := "Related to https://github.com/Blueleaf/repo/pull/2."
+	blocked := "After merging (https://github.com/Blueleaf/repo/pull/3), review https://github.com/Blueleaf/repo/issues/4"
+	tasks := []store.Task{
+		{
+			Title:         "Track https://github.com/Blueleaf/repo/pull/5",
+			Body:          "Source: https://github.com/Blueleaf/repo/pull/6",
+			PRURL:         &prURL,
+			Summary:       &summary,
+			BlockedReason: &blocked,
+		},
+	}
+
+	direct, all := extractTrackedURLs(tasks)
+	for _, u := range []string{
+		"https://github.com/Blueleaf/repo/pull/1",
+		"https://github.com/Blueleaf/repo/pull/5",
+		"https://github.com/Blueleaf/repo/pull/6",
+	} {
+		if !direct[u] || !all[u] {
+			t.Fatalf("expected %s in both direct and all, direct=%v all=%v", u, direct[u], all[u])
+		}
+	}
+	for _, u := range []string{
+		"https://github.com/Blueleaf/repo/pull/2",
+		"https://github.com/Blueleaf/repo/pull/3",
+		"https://github.com/Blueleaf/repo/issues/4",
+	} {
+		if direct[u] {
+			t.Fatalf("did not expect indirect mention %s in direct", u)
+		}
+		if !all[u] {
+			t.Fatalf("expected indirect mention %s in all", u)
+		}
+	}
+}
+
+func TestBuildDiscoveryPromptNoReviewDecision(t *testing.T) {
+	cfg := store.DefaultDiscoveryConfig()
+	cfg.IncludeGitHub = true
+	prompt := buildDiscoveryPrompt(cfg, nil, nil, nil, nil, true, "jamez01")
+	if strings.Contains(prompt, "reviewDecision") {
+		t.Fatalf("prompt must not reference reviewDecision:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "gh search prs --assignee") {
+		t.Fatalf("prompt must not instruct gh search prs --assignee:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "team-review-requested:") {
+		t.Fatalf("prompt should include team-review-requested guidance")
+	}
+	if !strings.Contains(prompt, "--author @me --state open --limit 100") {
+		t.Fatalf("prompt should use --limit 100 for authored PRs")
+	}
+}
+
+func TestRunDiscoveryPreservesIncludeGitHub(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "kabanx.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer s.Close()
+
+	cfg := store.DefaultDiscoveryConfig()
+	cfg.IncludeGitHub = true
+	cfg.IncludeClaude = false
+	cfg.WorkspaceDirs = nil
+	cfg.DocsDirs = nil
+	if err := s.SaveDiscoveryConfig(cfg); err != nil {
+		t.Fatalf("save cfg: %v", err)
+	}
+
+	eng := New(s, dbPath, 1, nil)
+	localCfg := cfg
+	localCfg.IncludeGitHub = false // per-run override used by StartLocalSync
+	ctx, cancel := context.WithCancel(context.Background())
+	logPath := filepath.Join(dir, "discover-local.log")
+	eng.wg.Add(1)
+	eng.runDiscovery(ctx, cancel, "", localCfg, "local", nil, logPath)
+
+	after, err := s.GetDiscoveryConfig()
+	if err != nil {
+		t.Fatalf("get cfg: %v", err)
+	}
+	if !after.IncludeGitHub {
+		t.Fatalf("expected local sync not to disable stored IncludeGitHub")
+	}
+	if after.LastRunAt == 0 {
+		t.Fatalf("expected LastRunAt to be updated after sync finished")
 	}
 }

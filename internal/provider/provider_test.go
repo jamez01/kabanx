@@ -95,6 +95,12 @@ func TestExtractPermissionDenials(t *testing.T) {
 	if ptyDenials[0].Detail != "This command requires approval." {
 		t.Fatalf("expected clean denial detail, got %q", ptyDenials[0].Detail)
 	}
+
+	// Echoed interactive startup banner containing kabanx's own worker prompt must NOT trigger a false positive.
+	echoed := `Claude Code v2.1.358 Sonnet 5.6 · Claude Max /tmp/kabanx-wt/bl-terraform-infrastructure/t_51f66f> Claimed task t_51f66f in project bl-terraform-infrastructure. If a tool or command fails because you don't have permission (denied/not allowed), call kanban_block('t_51f66f', reason='Permission needed: <exact tool/command and why>', requested_tools='<comma-separated tool patterns>') and exit.`
+	if got := ExtractPermissionDenials(IDClaude, echoed, ""); len(got) != 0 {
+		t.Fatalf("expected no denial from echoed worker prompt, got %+v", got)
+	}
 }
 
 func TestStripANSI(t *testing.T) {

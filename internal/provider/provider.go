@@ -542,6 +542,11 @@ func ExtractPermissionDenials(providerID, stdout, stderr string) []PermissionDen
 				continue
 			}
 			low := strings.ToLower(t)
+			// Skip kabanx's own echoed worker prompt instructions in interactive PTY output
+			// (the prompt itself mentions "don't have permission" and "requested_tools=").
+			if isEchoedWorkerPromptLine(low) {
+				continue
+			}
 			for _, p := range phrases {
 				if strings.Contains(low, p) {
 					return []PermissionDenial{{Detail: truncate(t, 240)}}
@@ -550,6 +555,13 @@ func ExtractPermissionDenials(providerID, stdout, stderr string) []PermissionDen
 		}
 	}
 	return nil
+}
+
+func isEchoedWorkerPromptLine(low string) bool {
+	return strings.Contains(low, "claimed task ") ||
+		strings.Contains(low, "call kanban_block(") ||
+		strings.Contains(low, "requested_tools='") ||
+		strings.Contains(low, "reason='permission needed:")
 }
 
 func suggestBashPattern(cmd string) string {
