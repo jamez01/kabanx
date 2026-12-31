@@ -403,3 +403,71 @@ func TestDependenciesPromotionAndCycleCheck(t *testing.T) {
 		t.Fatalf("expected 3 default templates, got %d (err=%v)", len(tpls), err)
 	}
 }
+
+func TestTaskStarredAndOrdering(t *testing.T) {
+	s := openTestStore(t)
+
+	p, err := s.CreateProject(CreateProjectInput{
+		Name:     "Star App",
+		RepoPath: "/tmp/star-app",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	p1, err := s.CreateTask(CreateTaskInput{
+		ProjectSlug: p.Slug,
+		Title:       "High priority unstarred",
+		Status:      StatusTodo,
+		Priority:    1,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask p1: %v", err)
+	}
+	p3, err := s.CreateTask(CreateTaskInput{
+		ProjectSlug: p.Slug,
+		Title:       "Low priority to star",
+		Status:      StatusTodo,
+		Priority:    3,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask p3: %v", err)
+	}
+	if p1.Starred || p3.Starred {
+		t.Fatalf("expected new tasks to default to unstarred")
+	}
+
+	star := true
+	updated, _, err := s.UpdateTask(p3.ID, UpdateTaskInput{Starred: &star})
+	if err != nil {
+		t.Fatalf("UpdateTask star: %v", err)
+	}
+	if !updated.Starred {
+		t.Fatalf("expected updated task to be starred")
+	}
+
+	tasks, err := s.ListTasks(p.Slug, StatusTodo)
+	if err != nil {
+		t.Fatalf("ListTasks: %v", err)
+	}
+	if len(tasks) != 2 || tasks[0].ID != p3.ID || tasks[1].ID != p1.ID {
+		t.Fatalf("expected starred task first, got %+v", tasks)
+	}
+
+	unstar := false
+	updated, _, err = s.UpdateTask(p3.ID, UpdateTaskInput{Starred: &unstar})
+	if err != nil {
+		t.Fatalf("UpdateTask unstar: %v", err)
+	}
+	if updated.Starred {
+		t.Fatalf("expected updated task to be unstarred")
+	}
+
+	tasks, err = s.ListTasks(p.Slug, StatusTodo)
+	if err != nil {
+		t.Fatalf("ListTasks after unstar: %v", err)
+	}
+	if len(tasks) != 2 || tasks[0].ID != p1.ID || tasks[1].ID != p3.ID {
+		t.Fatalf("expected priority ordering after unstar, got %+v", tasks)
+	}
+}

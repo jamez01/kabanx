@@ -49,8 +49,8 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 16 {
-		t.Fatalf("expected 16 MCP tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 18 {
+		t.Fatalf("expected 18 MCP tools, got %d", len(listResp.Result.Tools))
 	}
 
 	p, err := s.GetProject("alpha")
@@ -64,5 +64,24 @@ func TestMCPServerEndToEnd(t *testing.T) {
 	tasks, err := s.ListTasks("alpha", "ready")
 	if err != nil || len(tasks) != 1 || tasks[0].Title != "Build CLI" {
 		t.Fatalf("expected created task in DB, got %+v %v", tasks, err)
+	}
+
+	// Test kanban_star and kanban_unstar
+	taskID := tasks[0].ID
+	res, isErr := srv.callTool("kanban_star", json.RawMessage(`{"task_id":"`+taskID+`"}`))
+	if isErr {
+		t.Fatalf("kanban_star failed: %+v", res)
+	}
+	got, err := s.GetTask(taskID)
+	if err != nil || !got.Starred {
+		t.Fatalf("expected task to be starred, got %+v %v", got, err)
+	}
+	res, isErr = srv.callTool("kanban_unstar", json.RawMessage(`{"task_id":"`+taskID+`"}`))
+	if isErr {
+		t.Fatalf("kanban_unstar failed: %+v", res)
+	}
+	got, err = s.GetTask(taskID)
+	if err != nil || got.Starred {
+		t.Fatalf("expected task to be unstarred, got %+v %v", got, err)
 	}
 }

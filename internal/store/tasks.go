@@ -49,6 +49,7 @@ type Task struct {
 	Assignee      string  `json:"assignee"`
 	Status        string  `json:"status"`
 	Priority      int     `json:"priority"`
+	Starred       bool    `json:"starred"`
 	WorktreePath      *string `json:"worktree_path,omitempty"`
 	Branch            *string `json:"branch,omitempty"`
 	PRURL             *string `json:"pr_url,omitempty"`
@@ -125,6 +126,7 @@ type UpdateTaskInput struct {
 	Body          *string `json:"body,omitempty"`
 	Assignee      *string `json:"assignee,omitempty"`
 	Priority      *int    `json:"priority,omitempty"`
+	Starred       *bool   `json:"starred,omitempty"`
 	Summary       *string `json:"summary,omitempty"`
 	WorktreePath      *string `json:"worktree_path,omitempty"`
 	Branch            *string `json:"branch,omitempty"`
@@ -162,18 +164,20 @@ func insertEventTx(tx *sql.Tx, taskID *string, kind string, payload any, ts int6
 
 func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
+	var starred int
 	var parentID, worktreePath, branch, prURL, extraTools, reqTools, agentProv, agentEffort, summary, blockedReason sql.NullString
 	var totalTokens, durationSec sql.NullInt64
 	var costUSD sql.NullFloat64
 	err := row.Scan(
 		&t.ID, &t.ProjectSlug, &parentID, &t.Title, &t.Body, &t.Assignee, &t.Status,
-		&t.Priority, &worktreePath, &branch, &prURL, &extraTools, &reqTools, &agentProv, &agentEffort, &summary, &blockedReason,
+		&t.Priority, &starred, &worktreePath, &branch, &prURL, &extraTools, &reqTools, &agentProv, &agentEffort, &summary, &blockedReason,
 		&totalTokens, &costUSD, &durationSec,
 		&t.Attempts, &t.MaxAttempts, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	t.Starred = starred != 0
 	if parentID.Valid {
 		t.ParentID = &parentID.String
 	}
@@ -219,7 +223,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	return &t, nil
 }
 
-const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, total_tokens, cost_usd, duration_sec, attempts, max_attempts, created_at, updated_at`
+const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, total_tokens, cost_usd, duration_sec, attempts, max_attempts, created_at, updated_at`
 
 func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 	projectSlug := strings.TrimSpace(in.ProjectSlug)
@@ -380,7 +384,7 @@ func (s *Store) ListTasks(projectSlug, status string) ([]Task, error) {
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += ` ORDER BY priority ASC, created_at ASC`
+	q += ` ORDER BY starred DESC, priority ASC, created_at ASC`
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -510,6 +514,9 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 	if in.Priority != nil && *in.Priority >= 1 && *in.Priority <= 4 {
 		cur.Priority = *in.Priority
 	}
+	if in.Starred != nil {
+		cur.Starred = *in.Starred
+	}
 	if in.Summary != nil {
 		cur.Summary = in.Summary
 	}
@@ -594,11 +601,15 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 	now := nowUnix()
 	cur.UpdatedAt = now
 
+	starredInt := 0
+	if cur.Starred {
+		starredInt = 1
+	}
 	_, err = tx.Exec(
-		`UPDATE tasks SET title = ?, body = ?, assignee = ?, status = ?, priority = ?,
+		`UPDATE tasks SET title = ?, body = ?, assignee = ?, status = ?, priority = ?, starred = ?,
 		 worktree_path = ?, branch = ?, pr_url = ?, extra_allowed_tools = ?, requested_tools = ?, agent_provider = ?, agent_effort = ?, summary = ?, blocked_reason = ?, updated_at = ?
 		 WHERE id = ?`,
-		cur.Title, cur.Body, cur.Assignee, cur.Status, cur.Priority,
+		cur.Title, cur.Body, cur.Assignee, cur.Status, cur.Priority, starredInt,
 		cur.WorktreePath, cur.Branch, cur.PRURL, cur.ExtraAllowedTools, cur.RequestedTools, cur.AgentProvider, cur.AgentEffort, cur.Summary, cur.BlockedReason, cur.UpdatedAt,
 		taskID,
 	)

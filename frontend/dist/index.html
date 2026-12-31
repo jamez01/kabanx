@@ -46,6 +46,7 @@
         </div>
         <input id="board-search" type="search" class="search-input" placeholder="Search cards..." />
         <button id="btn-filter-needs-me" class="btn btn-secondary btn-sm" title="Show only Blocked and Review cards">Needs Me</button>
+        <button id="btn-filter-starred" class="btn btn-secondary btn-sm" title="Show only starred cards">&#9733; Starred</button>
         <button id="btn-filter-hide-done" class="btn btn-secondary btn-sm" title="Hide Done column">Hide Done</button>
       </div>
     </nav>
@@ -81,6 +82,7 @@
     <div class="modal modal-lg">
       <div class="modal-header">
         <div class="modal-title-group">
+          <button id="td-star-btn" class="star-btn star-btn-modal" type="button" title="Star card" aria-label="Star card" aria-pressed="false">&#9734;</button>
           <span id="td-id" class="mono badge-id"></span>
           <span id="td-project" class="project-badge"></span>
           <span id="td-status-badge" class="status-badge"></span>
@@ -108,6 +110,20 @@
                 <button id="btn-approve-perm-task" class="btn btn-primary" type="button">Allow for This Task &amp; Resume</button>
                 <button id="btn-approve-perm-project" class="btn btn-secondary" type="button">Allow for Project &amp; Resume</button>
                 <button id="btn-deny-perm" class="btn btn-danger" type="button">Deny</button>
+              </div>
+            </div>
+            <div id="td-checkout-box" class="perm-box hidden">
+              <label class="perm-label">Repository (URL or owner/repo)
+                <input id="td-checkout-url" type="text" placeholder="e.g. org/repo or git@github.com:org/repo.git" />
+              </label>
+              <label class="perm-label" style="margin-top:8px;">Check out to local path
+                <div class="folder-picker-row">
+                  <input id="td-checkout-path" type="text" placeholder="/path/to/repo" />
+                  <button id="btn-checkout-pick" class="btn btn-secondary" type="button">Browse…</button>
+                </div>
+              </label>
+              <div class="perm-actions" style="margin-top:8px;">
+                <button id="btn-checkout-repo" class="btn btn-primary" type="button">Check Out &amp; Resume</button>
               </div>
             </div>
             <div class="reply-row">

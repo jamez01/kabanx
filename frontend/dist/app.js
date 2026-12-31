@@ -42,6 +42,7 @@ const state = {
   filterPriority: 0,
   searchQuery: '',
   needsMeOnly: false,
+  starredOnly: false,
   hideDone: false,
   diffMode: 'split', // 'split' | 'unified'
   lastDiffText: '',
@@ -387,6 +388,7 @@ function renderBoard() {
   const visibleTasks = state.tasks.filter(t => {
     if (state.filterPriority > 0 && t.priority !== state.filterPriority) return false;
     if (state.needsMeOnly && t.status !== 'blocked' && t.status !== 'review') return false;
+    if (state.starredOnly && !t.starred) return false;
     if (q) {
       const hay = `${t.id} ${t.title} ${t.project_slug} ${t.body || ''} ${t.blocked_reason || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -417,7 +419,7 @@ function renderBoard() {
   }
 
   for (const col of cols) {
-    const items = byStatus[col.id];
+    const items = byStatus[col.id].sort((a, b) => (b.starred ? 1 : 0) - (a.starred ? 1 : 0));
     const count = items.length;
     const prevCount = state.prevColCounts[col.id] ?? count;
 
@@ -526,12 +528,14 @@ function renderBoard() {
 
     for (const t of items) {
       const card = document.createElement('div');
-      card.className = `card status-${t.status}`;
+      card.className = `card status-${t.status}${t.starred ? ' is-starred' : ''}`;
       card.draggable = true;
       card.dataset.taskId = t.id;
       const isPerm = isPermissionBlocked(t);
+      const isCheckout = isCheckoutBlocked(t);
+      const blockedLabel = isPerm ? '<strong>Permission needed:</strong> ' : isCheckout ? '<strong>Checkout needed:</strong> ' : '';
       const blockedHtml = t.status === 'blocked' && t.blocked_reason
-        ? `<div class="card-blocked-note${isPerm ? ' is-perm' : ''}">${isPerm ? '<strong>Permission needed:</strong> ' : ''}${esc(stripAnsi(t.blocked_reason))}</div>`
+        ? `<div class="card-blocked-note${(isPerm || isCheckout) ? ' is-perm' : ''}">${blockedLabel}${esc(stripAnsi(t.blocked_reason))}</div>`
         : '';
       const parentTitle = t.parent_id && byId[t.parent_id] ? byId[t.parent_id].title : '';
       const parentHtml = t.parent_id
@@ -582,7 +586,10 @@ function renderBoard() {
             <input type="checkbox" class="card-select-cb" data-select-task="${esc(t.id)}" ${state.selectedTasks.has(t.id) ? 'checked' : ''} title="Select for bulk action" />
             <span class="project-badge">${esc(t.project_slug)}</span>
           </div>
-          <span class="prio-badge prio-${t.priority}">P${t.priority}</span>
+          <div class="card-top-right">
+            <button type="button" class="star-btn${t.starred ? ' starred' : ''}" data-star-task="${esc(t.id)}" title="${t.starred ? 'Unstar card' : 'Star card'}" aria-label="${t.starred ? 'Unstar card' : 'Star card'}" aria-pressed="${t.starred ? 'true' : 'false'}">${t.starred ? '&#9733;' : '&#9734;'}</button>
+            <span class="prio-badge prio-${t.priority}">P${t.priority}</span>
+          </div>
         </div>
         <div class="card-title">${esc(t.title)}</div>
         ${blockedHtml}
@@ -595,6 +602,12 @@ function renderBoard() {
           <span>${t.attempts > 0 ? `${t.attempts}/${t.max_attempts}` : ''}</span>
         </div>
       `;
+      card.querySelectorAll('[data-star-task]').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          toggleTaskStar(t.id, !t.starred);
+        };
+      });
       card.querySelectorAll('[data-select-task]').forEach(cb => {
         cb.onclick = (e) => {
           e.stopPropagation();
@@ -689,10 +702,46 @@ function isPermissionBlocked(t) {
   return reason.startsWith('permission needed') || reason.includes('approve the requested tool permission');
 }
 
+function syncStarBtn(el, starred) {
+  if (!el) return;
+  el.classList.toggle('starred', !!starred);
+  el.innerHTML = starred ? '&#9733;' : '&#9734;';
+  const label = starred ? 'Unstar card' : 'Star card';
+  el.title = label;
+  el.setAttribute('aria-label', label);
+  el.setAttribute('aria-pressed', starred ? 'true' : 'false');
+}
+
+async function toggleTaskStar(taskId, nextStarred) {
+  const t = state.tasks.find(x => x.id === taskId);
+  const prev = t ? !!t.starred : !nextStarred;
+  if (t) t.starred = !!nextStarred;
+  if (state.currentTaskId === taskId) {
+    syncStarBtn(document.getElementById('td-star-btn'), !!nextStarred);
+  }
+  renderBoard();
+  try {
+    await api().UpdateTask(taskId, { starred: !!nextStarred });
+  } catch (err) {
+    if (t) t.starred = prev;
+    if (state.currentTaskId === taskId) {
+      syncStarBtn(document.getElementById('td-star-btn'), prev);
+    }
+    renderBoard();
+    toast(`Failed to update star: ${err}`, 'error');
+  }
+}
+
+function isCheckoutBlocked(t) {
+  if (!t || t.status !== 'blocked') return false;
+  const reason = stripAnsi(t.blocked_reason || '').toLowerCase();
+  return reason.includes('not checked out locally');
+}
 function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   state.currentTaskStatus = t.status;
   document.getElementById('td-status-badge').textContent = t.status;
   document.getElementById('td-status').value = t.status;
+  syncStarBtn(document.getElementById('td-star-btn'), !!t.starred);
 
   document.getElementById('btn-approve-done').classList.toggle('hidden', t.status !== 'review' && t.status !== 'blocked' && t.status !== 'waiting');
   const resetAttBtn = document.getElementById('btn-reset-attempts');
@@ -708,13 +757,19 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   const bannerTitle = document.getElementById('td-blocked-title');
   const permBox = document.getElementById('td-perm-box');
   const permInput = document.getElementById('td-perm-input');
+  const checkoutBox = document.getElementById('td-checkout-box');
+  const checkoutUrlInput = document.getElementById('td-checkout-url');
+  const checkoutPathInput = document.getElementById('td-checkout-path');
   if (t.status === 'blocked') {
     banner.classList.remove('hidden');
     const hasPerm = isPermissionBlocked(t);
-    banner.classList.toggle('is-perm', hasPerm);
+    const needsCheckout = isCheckoutBlocked(t);
+    banner.classList.toggle('is-perm', hasPerm || needsCheckout);
     bannerTitle.textContent = hasPerm
       ? 'Permission Requested — Approval Needed'
-      : 'Blocked — Waiting for Your Input';
+      : needsCheckout
+        ? 'Repository Not Checked Out Locally'
+        : 'Blocked — Waiting for Your Input';
     if (hasPerm) {
       permBox.classList.remove('hidden');
       if (resetReply || document.activeElement !== permInput) {
@@ -724,6 +779,26 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
       permBox.classList.add('hidden');
       permInput.value = '';
     }
+    if (checkoutBox) {
+      if (needsCheckout) {
+        checkoutBox.classList.remove('hidden');
+        const proj = state.projects.find(p => p.slug === t.project_slug);
+        if ((resetReply || !checkoutPathInput.value) && document.activeElement !== checkoutPathInput) {
+          checkoutPathInput.value = proj?.repo_path || '';
+        }
+        if ((resetReply || !checkoutUrlInput.value) && document.activeElement !== checkoutUrlInput) {
+          api().SuggestProjectRepoURL(t.id).then(suggested => {
+            if (suggested && state.currentTaskId === t.id && document.activeElement !== checkoutUrlInput && !checkoutUrlInput.value) {
+              checkoutUrlInput.value = suggested;
+            }
+          }).catch(() => {});
+        }
+      } else {
+        checkoutBox.classList.add('hidden');
+        checkoutUrlInput.value = '';
+        checkoutPathInput.value = '';
+      }
+    }
     document.getElementById('td-blocked-reason').innerHTML = renderMarkdown(stripAnsi(t.blocked_reason || 'Waiting for user input.'));
     if (resetReply) {
       document.getElementById('td-reply-input').value = '';
@@ -732,6 +807,11 @@ function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
     banner.classList.add('hidden');
     banner.classList.remove('is-perm');
     permBox.classList.add('hidden');
+    if (checkoutBox) {
+      checkoutBox.classList.add('hidden');
+      checkoutUrlInput.value = '';
+      checkoutPathInput.value = '';
+    }
   }
 
   const telemetryParts = [];
@@ -1954,6 +2034,42 @@ async function denyTaskPermissions() {
   }
 }
 
+async function checkoutProjectRepo() {
+  if (!state.currentTaskId) return;
+  const remoteURL = document.getElementById('td-checkout-url').value.trim();
+  const destPath = document.getElementById('td-checkout-path').value.trim();
+  if (!remoteURL) {
+    toast('Enter a repository URL or owner/repo to check out', 'error');
+    return;
+  }
+  const btn = document.getElementById('btn-checkout-repo');
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Checking out…';
+  try {
+    await api().CloneProjectRepo(state.currentTaskId, remoteURL, destPath);
+    toast('Repository checked out — task resumed', 'ok');
+    await openTaskModal(state.currentTaskId);
+    refresh();
+  } catch (err) {
+    toast(`Checkout failed: ${err}`, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
+  }
+}
+
+async function pickCheckoutFolder() {
+  try {
+    const dir = await api().PickFolder();
+    if (dir) {
+      document.getElementById('td-checkout-path').value = dir;
+    }
+  } catch (err) {
+    toast(`Folder picker failed: ${err}`, 'error');
+  }
+}
+
 async function sendBlockedReply() {
   const input = document.getElementById('td-reply-input');
   const reply = input.value.trim();
@@ -2052,6 +2168,17 @@ function bindEvents() {
     state.needsMeOnly = !state.needsMeOnly;
     e.currentTarget.classList.toggle('toggle-on', state.needsMeOnly);
     renderBoard();
+  };
+  document.getElementById('btn-filter-starred').onclick = (e) => {
+    state.starredOnly = !state.starredOnly;
+    e.currentTarget.classList.toggle('toggle-on', state.starredOnly);
+    renderBoard();
+  };
+  document.getElementById('td-star-btn').onclick = () => {
+    if (!state.currentTaskId) return;
+    const t = state.tasks.find(x => x.id === state.currentTaskId);
+    const cur = t ? !!t.starred : document.getElementById('td-star-btn').classList.contains('starred');
+    toggleTaskStar(state.currentTaskId, !cur);
   };
   document.getElementById('btn-filter-hide-done').onclick = (e) => {
     state.hideDone = !state.hideDone;
@@ -2333,6 +2460,8 @@ function bindEvents() {
   document.getElementById('btn-approve-perm-task').onclick = () => approveTaskPermissions('task');
   document.getElementById('btn-approve-perm-project').onclick = () => approveTaskPermissions('project');
   document.getElementById('btn-deny-perm').onclick = () => denyTaskPermissions();
+  document.getElementById('btn-checkout-repo').onclick = () => checkoutProjectRepo();
+  document.getElementById('btn-checkout-pick').onclick = () => pickCheckoutFolder();
   wireEnterToSend(document.getElementById('td-msg-input'), sendThreadMessage);
 
   // Diff & Merge

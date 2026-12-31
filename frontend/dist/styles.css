@@ -659,12 +659,53 @@ html, body {
   display: none;
 }
 
+.card.is-starred {
+  border-color: rgba(245, 184, 46, 0.55);
+}
+
 .card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 6px;
   gap: 6px;
+}
+
+.card-top-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.star-btn {
+  background: transparent;
+  border: none;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-muted, #8b949e);
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color 0.12s ease, transform 0.12s ease;
+}
+
+.star-btn:hover {
+  color: #f5b82e;
+  transform: scale(1.12);
+}
+
+.star-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.star-btn.starred {
+  color: #f5b82e;
+}
+
+.star-btn-modal {
+  font-size: 18px;
+  padding: 2px 4px;
 }
 
 .project-badge {
