@@ -42,6 +42,7 @@ const state = {
   filterPriority: 0,
   searchQuery: '',
   needsMeOnly: false,
+  starredOnly: false,
   hideDone: false,
   diffMode: 'split', // 'split' | 'unified'
   lastDiffText: '',
@@ -387,6 +388,7 @@ function renderBoard() {
   const visibleTasks = state.tasks.filter(t => {
     if (state.filterPriority > 0 && t.priority !== state.filterPriority) return false;
     if (state.needsMeOnly && t.status !== 'blocked' && t.status !== 'review') return false;
+    if (state.starredOnly && !t.starred) return false;
     if (q) {
       const hay = `${t.id} ${t.title} ${t.project_slug} ${t.body || ''} ${t.blocked_reason || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -417,7 +419,7 @@ function renderBoard() {
   }
 
   for (const col of cols) {
-    const items = byStatus[col.id];
+    const items = byStatus[col.id].sort((a, b) => (b.starred ? 1 : 0) - (a.starred ? 1 : 0));
     const count = items.length;
     const prevCount = state.prevColCounts[col.id] ?? count;
 
@@ -526,7 +528,7 @@ function renderBoard() {
 
     for (const t of items) {
       const card = document.createElement('div');
-      card.className = `card status-${t.status}`;
+      card.className = `card status-${t.status}${t.starred ? ' is-starred' : ''}`;
       card.draggable = true;
       card.dataset.taskId = t.id;
       const isPerm = isPermissionBlocked(t);
@@ -582,7 +584,10 @@ function renderBoard() {
             <input type="checkbox" class="card-select-cb" data-select-task="${esc(t.id)}" ${state.selectedTasks.has(t.id) ? 'checked' : ''} title="Select for bulk action" />
             <span class="project-badge">${esc(t.project_slug)}</span>
           </div>
-          <span class="prio-badge prio-${t.priority}">P${t.priority}</span>
+          <div class="card-top-right">
+            <button type="button" class="star-btn${t.starred ? ' starred' : ''}" data-star-task="${esc(t.id)}" title="${t.starred ? 'Unstar card' : 'Star card'}" aria-label="${t.starred ? 'Unstar card' : 'Star card'}" aria-pressed="${t.starred ? 'true' : 'false'}">${t.starred ? '&#9733;' : '&#9734;'}</button>
+            <span class="prio-badge prio-${t.priority}">P${t.priority}</span>
+          </div>
         </div>
         <div class="card-title">${esc(t.title)}</div>
         ${blockedHtml}
@@ -595,6 +600,12 @@ function renderBoard() {
           <span>${t.attempts > 0 ? `${t.attempts}/${t.max_attempts}` : ''}</span>
         </div>
       `;
+      card.querySelectorAll('[data-star-task]').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          toggleTaskStar(t.id, !t.starred);
+        };
+      });
       card.querySelectorAll('[data-select-task]').forEach(cb => {
         cb.onclick = (e) => {
           e.stopPropagation();
@@ -689,10 +700,41 @@ function isPermissionBlocked(t) {
   return reason.startsWith('permission needed') || reason.includes('approve the requested tool permission');
 }
 
+function syncStarBtn(el, starred) {
+  if (!el) return;
+  el.classList.toggle('starred', !!starred);
+  el.innerHTML = starred ? '&#9733;' : '&#9734;';
+  const label = starred ? 'Unstar card' : 'Star card';
+  el.title = label;
+  el.setAttribute('aria-label', label);
+  el.setAttribute('aria-pressed', starred ? 'true' : 'false');
+}
+
+async function toggleTaskStar(taskId, nextStarred) {
+  const t = state.tasks.find(x => x.id === taskId);
+  const prev = t ? !!t.starred : !nextStarred;
+  if (t) t.starred = !!nextStarred;
+  if (state.currentTaskId === taskId) {
+    syncStarBtn(document.getElementById('td-star-btn'), !!nextStarred);
+  }
+  renderBoard();
+  try {
+    await api().UpdateTask(taskId, { starred: !!nextStarred });
+  } catch (err) {
+    if (t) t.starred = prev;
+    if (state.currentTaskId === taskId) {
+      syncStarBtn(document.getElementById('td-star-btn'), prev);
+    }
+    renderBoard();
+    toast(`Failed to update star: ${err}`, 'error');
+  }
+}
+
 function syncTaskModalStatusUI(t, { resetReply = false } = {}) {
   state.currentTaskStatus = t.status;
   document.getElementById('td-status-badge').textContent = t.status;
   document.getElementById('td-status').value = t.status;
+  syncStarBtn(document.getElementById('td-star-btn'), !!t.starred);
 
   document.getElementById('btn-approve-done').classList.toggle('hidden', t.status !== 'review' && t.status !== 'blocked' && t.status !== 'waiting');
   const resetAttBtn = document.getElementById('btn-reset-attempts');
@@ -2052,6 +2094,17 @@ function bindEvents() {
     state.needsMeOnly = !state.needsMeOnly;
     e.currentTarget.classList.toggle('toggle-on', state.needsMeOnly);
     renderBoard();
+  };
+  document.getElementById('btn-filter-starred').onclick = (e) => {
+    state.starredOnly = !state.starredOnly;
+    e.currentTarget.classList.toggle('toggle-on', state.starredOnly);
+    renderBoard();
+  };
+  document.getElementById('td-star-btn').onclick = () => {
+    if (!state.currentTaskId) return;
+    const t = state.tasks.find(x => x.id === state.currentTaskId);
+    const cur = t ? !!t.starred : document.getElementById('td-star-btn').classList.contains('starred');
+    toggleTaskStar(state.currentTaskId, !cur);
   };
   document.getElementById('btn-filter-hide-done').onclick = (e) => {
     state.hideDone = !state.hideDone;

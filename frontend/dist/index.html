@@ -46,6 +46,7 @@
         </div>
         <input id="board-search" type="search" class="search-input" placeholder="Search cards..." />
         <button id="btn-filter-needs-me" class="btn btn-secondary btn-sm" title="Show only Blocked and Review cards">Needs Me</button>
+        <button id="btn-filter-starred" class="btn btn-secondary btn-sm" title="Show only starred cards">&#9733; Starred</button>
         <button id="btn-filter-hide-done" class="btn btn-secondary btn-sm" title="Hide Done column">Hide Done</button>
       </div>
     </nav>
@@ -81,6 +82,7 @@
     <div class="modal modal-lg">
       <div class="modal-header">
         <div class="modal-title-group">
+          <button id="td-star-btn" class="star-btn star-btn-modal" type="button" title="Star card" aria-label="Star card" aria-pressed="false">&#9734;</button>
           <span id="td-id" class="mono badge-id"></span>
           <span id="td-project" class="project-badge"></span>
           <span id="td-status-badge" class="status-badge"></span>
