@@ -31,6 +31,7 @@ type CreateProjectInput struct {
 
 type UpdateProjectInput struct {
 	Name         *string `json:"name"`
+	RepoPath     *string `json:"repo_path"`
 	BaseBranch   *string `json:"base_branch"`
 	AllowedTools *string `json:"allowed_tools"`
 	VerifyCmd    *string `json:"verify_cmd"`
@@ -146,6 +147,9 @@ func (s *Store) UpdateProject(slug string, in UpdateProjectInput) (*Project, err
 	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 		p.Name = strings.TrimSpace(*in.Name)
 	}
+	if in.RepoPath != nil && strings.TrimSpace(*in.RepoPath) != "" {
+		p.RepoPath = strings.TrimSpace(*in.RepoPath)
+	}
 	if in.BaseBranch != nil && strings.TrimSpace(*in.BaseBranch) != "" {
 		p.BaseBranch = strings.TrimSpace(*in.BaseBranch)
 	}
@@ -167,8 +171,8 @@ func (s *Store) UpdateProject(slug string, in UpdateProjectInput) (*Project, err
 		activeInt = 1
 	}
 	_, err = s.db.Exec(
-		`UPDATE projects SET name = ?, base_branch = ?, allowed_tools = ?, verify_cmd = ?, active = ? WHERE slug = ?`,
-		p.Name, p.BaseBranch, p.AllowedTools, p.VerifyCmd, activeInt, slug,
+		`UPDATE projects SET name = ?, repo_path = ?, base_branch = ?, allowed_tools = ?, verify_cmd = ?, active = ? WHERE slug = ?`,
+		p.Name, p.RepoPath, p.BaseBranch, p.AllowedTools, p.VerifyCmd, activeInt, slug,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update project: %w", err)

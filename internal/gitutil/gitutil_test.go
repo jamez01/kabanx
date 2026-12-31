@@ -1,6 +1,7 @@
 package gitutil
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -240,5 +241,73 @@ func TestMergeTaskBranchSquash(t *testing.T) {
 	count := run(repo, "rev-list", "--count", "HEAD")
 	if count != "2" {
 		t.Fatalf("expected 2 commits after squash merge, got %s", count)
+	}
+}
+
+func TestMissingLocalRepoErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+
+	if IsGitRepo(missing) {
+		t.Fatalf("expected IsGitRepo to return false for missing path")
+	}
+	if base := DetectBaseBranch(missing); base != "main" {
+		t.Fatalf("expected DetectBaseBranch fallback main, got %s", base)
+	}
+
+	wt := filepath.Join(t.TempDir(), "wt-missing")
+	if _, _, err := EnsureWorktree(missing, "main", wt, "t_missing"); !errors.Is(err, ErrRepoNotFound) {
+		t.Fatalf("expected ErrRepoNotFound from EnsureWorktree, got %v", err)
+	}
+	if _, err := MergeTaskBranch(missing, "main", wt, "card/t_missing"); !errors.Is(err, ErrRepoNotFound) {
+		t.Fatalf("expected ErrRepoNotFound from MergeTaskBranch, got %v", err)
+	}
+	if err := RemoveWorktree(missing, wt); err != nil {
+		t.Fatalf("expected RemoveWorktree to ignore missing repo and worktree, got %v", err)
+	}
+}
+
+func TestGuessGitHubRepoFromText(t *testing.T) {
+	got := GuessGitHubRepoFromText(
+		"Review PR",
+		"Source: https://github.com/Blueleaf/bl-security-master-service/pull/35)",
+	)
+	if got != "Blueleaf/bl-security-master-service" {
+		t.Fatalf("expected Blueleaf/bl-security-master-service, got %q", got)
+	}
+	if empty := GuessGitHubRepoFromText("no links here"); empty != "" {
+		t.Fatalf("expected empty string, got %q", empty)
+	}
+}
+
+func TestCloneRepoLocalURL(t *testing.T) {
+	src := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	run(src, "init", "-b", "main")
+	run(src, "config", "user.email", "test@example.com")
+	run(src, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(src, "README.md"), []byte("# Clone test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(src, "add", ".")
+	run(src, "commit", "-m", "initial")
+
+	dest := filepath.Join(t.TempDir(), "nested", "cloned")
+	got, err := CloneRepo("file://"+src, dest)
+	if err != nil {
+		t.Fatalf("CloneRepo: %v", err)
+	}
+	if got != dest || !IsGitRepo(dest) {
+		t.Fatalf("expected cloned git repo at %s, got %s (isGit=%v)", dest, got, IsGitRepo(dest))
+	}
+	// Calling CloneRepo again on an existing git repo should succeed as a no-op.
+	if got2, err := CloneRepo("file://"+src, dest); err != nil || got2 != dest {
+		t.Fatalf("expected idempotent CloneRepo, got %s err=%v", got2, err)
 	}
 }
