@@ -393,14 +393,22 @@ func TestWorkerBlocksImmediatelyWhenRepoNotCheckedOutLocally(t *testing.T) {
 		t.Fatalf("ClaimTask: %v %v", claimed, err)
 	}
 
+	fakeDir := t.TempDir()
+	fakeClaude := filepath.Join(fakeDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeDir)
+
 	eng := New(s, dbPath, 1, nil)
 	eng.logsDir = t.TempDir()
+	eng.claudePath = fakeClaude
 	eng.mu.Lock()
 	eng.running[claimed.ID] = true
 	eng.runGen[claimed.ID] = 1
 	eng.mu.Unlock()
 	eng.wg.Add(1)
-	go eng.runWorker(context.Background(), "", *proj, *claimed, 1)
+	go eng.runWorker(context.Background(), fakeClaude, *proj, *claimed, 1)
 	eng.wg.Wait()
 
 	after, err := s.GetTask(claimed.ID)
