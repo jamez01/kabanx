@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -929,6 +930,15 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	wtPath := paths.WorktreePath(proj.Slug, task.ID)
 	actualWtPath, branch, err := gitutil.EnsureWorktree(proj.RepoPath, proj.BaseBranch, wtPath, task.ID)
 	if err != nil {
+		if errors.Is(err, gitutil.ErrRepoNotFound) {
+			errMsg := fmt.Sprintf("Repository not checked out locally: `%s` is expected at `%s`.\n\nWould you like to check it out here? Use **Check Out & Resume** below to clone it and continue this task.", proj.Slug, proj.RepoPath)
+			writeLog("ERROR: %s", errMsg)
+			if _, bErr := e.store.BlockTask(task.ID, errMsg, "system"); bErr != nil {
+				writeLog("ERROR blocking task for missing repo: %v", bErr)
+			}
+			notify.Send("kabanx: Checkout Needed", fmt.Sprintf("[%s] %s is not checked out locally", proj.Slug, proj.Slug))
+			return
+		}
 		errMsg := fmt.Sprintf("worktree setup failed: %v", err)
 		writeLog("ERROR: %s", errMsg)
 		finalStatus, _, _ := e.store.HandleWorkerExit(task.ID, errMsg)

@@ -403,6 +403,70 @@ func (a *App) GrantTaskPermissions(taskID, tools, scope string) (*store.Task, er
 	return t, nil
 }
 
+// SuggestProjectRepoURL inspects a task's PR URL, title, body, summary, and messages
+// for a GitHub URL and returns "owner/repo" if found.
+func (a *App) SuggestProjectRepoURL(taskID string) string {
+	detail, err := a.store.GetTaskDetail(taskID)
+	if err != nil || detail == nil {
+		return ""
+	}
+	texts := []string{detail.Task.Title, detail.Task.Body}
+	if detail.Task.PRURL != nil {
+		texts = append(texts, *detail.Task.PRURL)
+	}
+	if detail.Task.Summary != nil {
+		texts = append(texts, *detail.Task.Summary)
+	}
+	for _, m := range detail.Messages {
+		texts = append(texts, m.Body)
+	}
+	return gitutil.GuessGitHubRepoFromText(texts...)
+}
+
+// CloneProjectRepo clones remoteURL (a git URL or GitHub "owner/repo") into destPath
+// (defaulting to the project's configured repo_path), updates the project's path if
+// changed, detects its base branch, and unblocks taskID back to ready.
+func (a *App) CloneProjectRepo(taskID, remoteURL, destPath string) (*store.Task, error) {
+	detail, err := a.store.GetTaskDetail(taskID)
+	if err != nil {
+		return nil, err
+	}
+	dest := strings.TrimSpace(destPath)
+	if dest == "" {
+		dest = detail.Project.RepoPath
+	}
+	remote := strings.TrimSpace(remoteURL)
+	if remote == "" {
+		return nil, fmt.Errorf("repository URL or owner/repo is required")
+	}
+	clonedPath, err := gitutil.CloneRepo(remote, dest)
+	if err != nil {
+		return nil, err
+	}
+	updateIn := store.UpdateProjectInput{}
+	changedProj := false
+	if clonedPath != detail.Project.RepoPath {
+		updateIn.RepoPath = &clonedPath
+		changedProj = true
+	}
+	if detected := gitutil.DetectBaseBranch(clonedPath); detected != "" && detected != detail.Project.BaseBranch {
+		updateIn.BaseBranch = &detected
+		changedProj = true
+	}
+	if changedProj {
+		if _, uErr := a.store.UpdateProject(detail.Project.Slug, updateIn); uErr != nil {
+			return nil, fmt.Errorf("repository cloned to %s, but failed to update project: %w", clonedPath, uErr)
+		}
+	}
+	t, err := a.store.ReplyAndUnblock(taskID, fmt.Sprintf("Checked out repository %s to %s", remote, clonedPath))
+	if err != nil {
+		return nil, err
+	}
+	a.emitBoard()
+	a.engine.TriggerTick()
+	return t, nil
+}
+
 func (a *App) AddTaskMessage(taskID, body string) error {
 	t, err := a.store.GetTask(taskID)
 	if err != nil {
@@ -722,6 +786,9 @@ func (a *App) taskWorkDir(taskID string) (string, error) {
 	if detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
 		target = *detail.Task.WorktreePath
 	}
+	if info, statErr := os.Stat(target); statErr != nil || !info.IsDir() {
+		return "", fmt.Errorf("project %q is not checked out locally at %s", detail.Project.Slug, target)
+	}
 	return target, nil
 }
 
@@ -775,6 +842,9 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 	target := detail.Project.RepoPath
 	if detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
 		target = *detail.Task.WorktreePath
+	}
+	if info, statErr := os.Stat(target); statErr != nil || !info.IsDir() {
+		return term.Snapshot{}, fmt.Errorf("project %q is not checked out locally at %s", detail.Project.Slug, target)
 	}
 
 	aiCfg, _ := a.store.GetAIConfig()

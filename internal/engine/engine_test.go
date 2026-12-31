@@ -366,3 +366,62 @@ func TestReleaseInactiveRunnersDoesNotCountOpenTerminals(t *testing.T) {
 		t.Fatalf("expected open terminal sessions for review/blocked tasks NOT to be cancelled: %+v", cancelled)
 	}
 }
+
+func TestWorkerBlocksImmediatelyWhenRepoNotCheckedOutLocally(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "missing-repo.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer s.Close()
+
+	missingRepo := filepath.Join(t.TempDir(), "not-cloned")
+	proj, err := s.CreateProject(store.CreateProjectInput{
+		Name: "remote-only", RepoPath: missingRepo, BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	task, err := s.CreateTask(store.CreateTaskInput{
+		ProjectSlug: proj.Slug, Title: "Needs checkout", Status: store.StatusReady,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	claimed, err := s.ClaimTask(task.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("ClaimTask: %v %v", claimed, err)
+	}
+
+	fakeDir := t.TempDir()
+	fakeClaude := filepath.Join(fakeDir, "claude")
+	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeDir)
+
+	eng := New(s, dbPath, 1, nil)
+	eng.logsDir = t.TempDir()
+	eng.claudePath = fakeClaude
+	eng.mu.Lock()
+	eng.running[claimed.ID] = true
+	eng.runGen[claimed.ID] = 1
+	eng.mu.Unlock()
+	eng.wg.Add(1)
+	go eng.runWorker(context.Background(), fakeClaude, *proj, *claimed, 1)
+	eng.wg.Wait()
+
+	after, err := s.GetTask(claimed.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if after.Status != store.StatusBlocked {
+		t.Fatalf("expected task blocked immediately, got %s", after.Status)
+	}
+	if after.Attempts != 1 {
+		t.Fatalf("expected only 1 attempt consumed (no retry loop), got %d", after.Attempts)
+	}
+	if after.BlockedReason == nil || !strings.Contains(*after.BlockedReason, "not checked out locally") {
+		t.Fatalf("expected actionable blocked reason, got %v", after.BlockedReason)
+	}
+}

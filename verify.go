@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -32,6 +33,9 @@ func (a *App) RunProjectVerify(taskID string) (VerifyResult, error) {
 	target := detail.Project.RepoPath
 	if detail.Task.WorktreePath != nil && *detail.Task.WorktreePath != "" {
 		target = *detail.Task.WorktreePath
+	}
+	if info, statErr := os.Stat(target); statErr != nil || !info.IsDir() {
+		return VerifyResult{}, fmt.Errorf("project %q is not checked out locally at %s", detail.Project.Slug, target)
 	}
 
 	ctx := a.ctx
