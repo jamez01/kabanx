@@ -63,7 +63,7 @@ Connection pooling is kept modest (`SetMaxOpenConns(4)`, `SetMaxIdleConns(2)`). 
 2. **Orphan recovery:** On `Engine.Start`, any tasks left in `running` status from a previous crash or restart are recovered automatically.
 3. **Background loop:** Every 10 seconds (or immediately when woken via `TriggerTick()`), the engine checks for board changes, reaps sessions for tasks marked `done` externally via MCP, checks scheduled discovery/sync, and dispatches eligible `ready` tasks.
 4. **Concurrency rules:** Up to `max_workers` (default `3`, configurable at runtime) workers may run simultaneously across *different* repositories, while ensuring at most one active task runs per repository.
-5. **Worktree isolation:** Each task gets an isolated Git worktree at `<TempDir>/kabanx-wt/<project-slug>/<task-id>`.
+5. **Worktree isolation:** Each task gets an isolated Git worktree at `<WorktreesDir>/<project-slug>/<task-id>` (platform-standard persistent data dir, or `KABANX_WORKTREE_DIR`). Legacy worktrees under `<TempDir>/kabanx-wt` are scanned and migrated automatically on startup.
 6. **Child task promotion:** When a parent task moves to `done` (via UI or `kanban_merge` / `kanban_update`), blocked/waiting child `todo` tasks are automatically promoted.
 7. **Done safety check:** Marking a task `done` inspects its worktree for uncommitted changes. If dirty, the transition is refused until changes are committed. When clean, active worker/terminal sessions are stopped and the worktree is removed.
 

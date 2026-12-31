@@ -114,3 +114,41 @@ func TestIsTerminalEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreesDirOverrideAndPlatforms(t *testing.T) {
+	home := t.TempDir()
+	xdgData := t.TempDir()
+	localApp := t.TempDir()
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("LOCALAPPDATA", localApp)
+	t.Setenv("KABANX_WORKTREE_DIR", "")
+
+	wantLinuxXDG := filepath.Join(xdgData, "kabanx", "worktrees")
+	if got := worktreesDirForOS("linux"); got != wantLinuxXDG {
+		t.Fatalf("linux with XDG_DATA_HOME: want %q, got %q", wantLinuxXDG, got)
+	}
+
+	// Relative XDG_DATA_HOME must be ignored per XDG spec.
+	t.Setenv("XDG_DATA_HOME", "relative/path")
+	wantLinuxDefault := filepath.Join(home, ".local", "share", "kabanx", "worktrees")
+	if got := worktreesDirForOS("linux"); got != wantLinuxDefault {
+		t.Fatalf("linux default: want %q, got %q", wantLinuxDefault, got)
+	}
+
+	wantWindows := filepath.Join(localApp, "kabanx", "worktrees")
+	if got := worktreesDirForOS("windows"); got != wantWindows {
+		t.Fatalf("windows: want %q, got %q", wantWindows, got)
+	}
+
+	override := filepath.Join(t.TempDir(), "custom-wt")
+	t.Setenv("KABANX_WORKTREE_DIR", override)
+	if got := WorktreesDir(); got != override {
+		t.Fatalf("KABANX_WORKTREE_DIR override: want %q, got %q", override, got)
+	}
+	wantTask := filepath.Join(override, "demo", "t_123")
+	if got := WorktreePath("demo", "t_123"); got != wantTask {
+		t.Fatalf("WorktreePath: want %q, got %q", wantTask, got)
+	}
+}

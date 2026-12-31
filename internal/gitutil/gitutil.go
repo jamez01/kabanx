@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -198,6 +200,99 @@ func RemoveWorktree(repoPath, worktreePath string) error {
 	}
 	_, _ = runGit(repoPath, "worktree", "prune")
 	return nil
+}
+
+// MoveWorktree relocates an existing git worktree from oldPath to newPath while keeping
+// git's worktree metadata consistent. It tries `git worktree move` first and falls back to
+// a verified copy + `git worktree repair` if moving fails with a cross-device link error.
+func MoveWorktree(repoPath, oldPath, newPath string) error {
+	if oldPath == "" || newPath == "" {
+		return fmt.Errorf("move worktree: empty path")
+	}
+	if filepath.Clean(oldPath) == filepath.Clean(newPath) {
+		return nil
+	}
+	if _, err := os.Stat(oldPath); err != nil {
+		return fmt.Errorf("move worktree: source %s: %w", oldPath, err)
+	}
+	if _, err := os.Stat(newPath); err == nil {
+		return fmt.Errorf("move worktree: destination %s already exists", newPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+		return fmt.Errorf("mkdir worktree parent: %w", err)
+	}
+
+	if _, err := runGit(repoPath, "worktree", "move", oldPath, newPath); err == nil {
+		return nil
+	} else {
+		msg := strings.ToLower(err.Error())
+		if !strings.Contains(msg, "cross-device") && !strings.Contains(msg, "exdev") {
+			return err
+		}
+		if copyErr := copyTree(oldPath, newPath); copyErr != nil {
+			_ = os.RemoveAll(newPath)
+			return fmt.Errorf("cross-device copy %s -> %s: %w", oldPath, newPath, copyErr)
+		}
+		if _, repErr := runGit(repoPath, "worktree", "repair", newPath); repErr != nil {
+			_ = os.RemoveAll(newPath)
+			return fmt.Errorf("repair migrated worktree %s: %w", newPath, repErr)
+		}
+		if !IsGitRepo(newPath) {
+			_ = os.RemoveAll(newPath)
+			return fmt.Errorf("migrated worktree %s failed git validation", newPath)
+		}
+		if rmErr := os.RemoveAll(oldPath); rmErr != nil {
+			return fmt.Errorf("remove legacy worktree %s after copy: %w", oldPath, rmErr)
+		}
+		_, _ = runGit(repoPath, "worktree", "prune")
+		return nil
+	}
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode()
+		switch {
+		case mode&os.ModeSymlink != 0:
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(linkTarget, target)
+		case d.IsDir():
+			return os.MkdirAll(target, mode.Perm())
+		default:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			in, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer in.Close()
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, in); err != nil {
+				_ = out.Close()
+				return err
+			}
+			return out.Close()
+		}
+	})
 }
 
 // CountAheadCommits returns the number of commits in worktreePath ahead of baseBranch.
