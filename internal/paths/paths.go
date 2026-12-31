@@ -104,9 +104,53 @@ func LogsDir() string {
 	return filepath.Join(os.TempDir(), "kabanx", "logs")
 }
 
+// LegacyWorktreesDir returns the previous temp-based worktrees root directory.
+func LegacyWorktreesDir() string {
+	return filepath.Join(os.TempDir(), "kabanx-wt")
+}
+
+// WorktreesDir returns the platform-standard persistent worktrees root directory.
+// Resolution order: KABANX_WORKTREE_DIR env var > platform data dir > ~/.kabanx/worktrees > LegacyWorktreesDir().
+func WorktreesDir() string {
+	if v := strings.TrimSpace(os.Getenv("KABANX_WORKTREE_DIR")); v != "" {
+		return filepath.Clean(v)
+	}
+	return worktreesDirForOS(runtime.GOOS)
+}
+
+func worktreesDirForOS(goos string) string {
+	switch goos {
+	case "darwin":
+		if base, err := os.UserConfigDir(); err == nil && base != "" {
+			return filepath.Join(base, "kabanx", "worktrees")
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Library", "Application Support", "kabanx", "worktrees")
+		}
+	case "windows":
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+			return filepath.Join(localApp, "kabanx", "worktrees")
+		}
+		if base, err := os.UserCacheDir(); err == nil && base != "" {
+			return filepath.Join(base, "kabanx", "worktrees")
+		}
+	default:
+		if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" && filepath.IsAbs(xdgData) {
+			return filepath.Join(xdgData, "kabanx", "worktrees")
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".local", "share", "kabanx", "worktrees")
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".kabanx", "worktrees")
+	}
+	return LegacyWorktreesDir()
+}
+
 // WorktreePath returns the isolated git worktree directory for a task.
 func WorktreePath(projectSlug, taskID string) string {
-	return filepath.Join(os.TempDir(), "kabanx-wt", projectSlug, taskID)
+	return filepath.Join(WorktreesDir(), projectSlug, taskID)
 }
 
 // FindClaudeCLI resolves the claude CLI binary via PATH first, then common

@@ -9,7 +9,7 @@ kabanx stores all configuration in the SQLite `settings` table and provides a ta
 | **SQLite Database** | 1. `--db` CLI flag<br>2. `KABANX_DB` environment variable<br>3. `CKB_DB` legacy environment variable<br>4. `<UserConfigDir>/kabanx/kabanx.db` (falls back to legacy `<UserConfigDir>/ckb/ckb.db` if the new DB does not exist yet) |
 | **Dispatch Lock** | `dispatch.lock` in the same directory as the SQLite database |
 | **Worker & Discovery Logs** | `<UserCacheDir>/kabanx/logs` (falls back to `<TempDir>/kabanx/logs`) |
-| **Task Worktrees** | `<TempDir>/kabanx-wt/<project-slug>/<task-id>` |
+| **Task Worktrees** | 1. `KABANX_WORKTREE_DIR` environment variable<br>2. Platform data dir: `$XDG_DATA_HOME/kabanx/worktrees` (Linux, default `~/.local/share/kabanx/worktrees`), `~/Library/Application Support/kabanx/worktrees` (macOS), `%LOCALAPPDATA%\kabanx\worktrees` (Windows)<br>3. Fallback: `~/.kabanx/worktrees` → `<TempDir>/kabanx-wt`<br>Legacy worktrees in `<TempDir>/kabanx-wt` are scanned and migrated automatically on startup. |
 
 Worker attempt logs follow the naming pattern `<task-id>-attempt-*.log` inside the logs directory.
 

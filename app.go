@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,6 +164,11 @@ func NewApp(s *store.Store, dbPath, lockPath string, maxWorkers int) *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if n, err := a.MigrateLegacyWorktrees(); err != nil {
+		log.Printf("legacy worktree migration warning: %v", err)
+	} else if n > 0 {
+		log.Printf("migrated %d legacy worktree(s) to %s", n, paths.WorktreesDir())
+	}
 	a.engine.Start(ctx)
 }
 
