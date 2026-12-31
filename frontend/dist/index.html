@@ -110,6 +110,20 @@
                 <button id="btn-deny-perm" class="btn btn-danger" type="button">Deny</button>
               </div>
             </div>
+            <div id="td-checkout-box" class="perm-box hidden">
+              <label class="perm-label">Repository (URL or owner/repo)
+                <input id="td-checkout-url" type="text" placeholder="e.g. org/repo or git@github.com:org/repo.git" />
+              </label>
+              <label class="perm-label" style="margin-top:8px;">Check out to local path
+                <div class="folder-picker-row">
+                  <input id="td-checkout-path" type="text" placeholder="/path/to/repo" />
+                  <button id="btn-checkout-pick" class="btn btn-secondary" type="button">Browse…</button>
+                </div>
+              </label>
+              <div class="perm-actions" style="margin-top:8px;">
+                <button id="btn-checkout-repo" class="btn btn-primary" type="button">Check Out &amp; Resume</button>
+              </div>
+            </div>
             <div class="reply-row">
               <textarea id="td-reply-input" rows="2" placeholder="Write your answer to unblock and resume this task..."></textarea>
               <button id="btn-send-reply" class="btn btn-primary">Send Reply &amp; Unblock</button>

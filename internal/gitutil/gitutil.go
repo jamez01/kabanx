@@ -2,12 +2,36 @@ package gitutil
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
+
+// ErrRepoNotFound is returned when a project's configured repo_path is empty,
+// missing on disk, or not a directory.
+var ErrRepoNotFound = errors.New("repository is not checked out locally")
+
+func validateRepoDir(repoPath string) error {
+	p := strings.TrimSpace(repoPath)
+	if p == "" {
+		return fmt.Errorf("%w: repo_path is empty", ErrRepoNotFound)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w at %s", ErrRepoNotFound, p)
+		}
+		return fmt.Errorf("%w at %s: %v", ErrRepoNotFound, p, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s is not a directory", ErrRepoNotFound, p)
+	}
+	return nil
+}
 
 func runGit(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
@@ -23,6 +47,9 @@ func runGit(dir string, args ...string) (string, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(stdout.String())
 		}
+		if msg == "" {
+			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, msg)
 	}
 	return strings.TrimSpace(stdout.String()), nil
@@ -30,6 +57,9 @@ func runGit(dir string, args ...string) (string, error) {
 
 // DetectBaseBranch returns the repository's default branch, falling back to "main".
 func DetectBaseBranch(repoPath string) string {
+	if validateRepoDir(repoPath) != nil {
+		return "main"
+	}
 	if out, err := runGit(repoPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && out != "" {
 		return strings.TrimPrefix(out, "origin/")
 	}
@@ -47,6 +77,9 @@ func DetectBaseBranch(repoPath string) string {
 
 // IsGitRepo verifies that repoPath is inside a git work tree.
 func IsGitRepo(repoPath string) bool {
+	if validateRepoDir(repoPath) != nil {
+		return false
+	}
 	out, err := runGit(repoPath, "rev-parse", "--is-inside-work-tree")
 	return err == nil && out == "true"
 }
@@ -83,6 +116,9 @@ func findWorktreeForBranch(repoPath, branch string) string {
 // branched off baseBranch. If card/<taskID> is already checked out in another registered worktree,
 // that existing worktree path is reused and returned as actualPath.
 func EnsureWorktree(repoPath, baseBranch, worktreePath, taskID string) (actualPath, branch string, err error) {
+	if err := validateRepoDir(repoPath); err != nil {
+		return "", "", err
+	}
 	branch = "card/" + taskID
 
 	if info, statErr := os.Stat(worktreePath); statErr == nil && info.IsDir() {
@@ -150,7 +186,9 @@ func RemoveWorktree(repoPath, worktreePath string) error {
 	}
 	if _, err := os.Stat(worktreePath); err != nil {
 		if os.IsNotExist(err) {
-			_, _ = runGit(repoPath, "worktree", "prune")
+			if validateRepoDir(repoPath) == nil {
+				_, _ = runGit(repoPath, "worktree", "prune")
+			}
 			return nil
 		}
 		return err
@@ -217,6 +255,9 @@ func MergeTaskBranch(repoPath, baseBranch, worktreePath, branch string) (string,
 func MergeTaskBranchWithStrategy(repoPath, baseBranch, worktreePath, branch, strategy string) (string, error) {
 	if branch == "" {
 		return "", fmt.Errorf("no branch associated with task")
+	}
+	if err := validateRepoDir(repoPath); err != nil {
+		return "", err
 	}
 	if strings.TrimSpace(baseBranch) == "" {
 		baseBranch = DetectBaseBranch(repoPath)
@@ -410,4 +451,83 @@ func PushAndCreatePRWithOptions(worktreePath, baseBranch, branch, title, body st
 		}
 	}
 	return prURL, fmt.Sprintf("Pushed %s and created PR: %s", branch, prURL), nil
+}
+
+// CloneRepo clones remoteOrSlug (either a full git URL or a GitHub "owner/repo" slug)
+// into destPath. If destPath already exists and is a git repository, it returns destPath
+// without re-cloning.
+func CloneRepo(remoteOrSlug, destPath string) (string, error) {
+	remote := strings.TrimSpace(remoteOrSlug)
+	dest := strings.TrimSpace(destPath)
+	if remote == "" {
+		return "", fmt.Errorf("repository URL or owner/repo is required")
+	}
+	if dest == "" {
+		return "", fmt.Errorf("destination path is required")
+	}
+	if info, err := os.Stat(dest); err == nil {
+		if info.IsDir() && IsGitRepo(dest) {
+			return dest, nil
+		}
+		if entries, rErr := os.ReadDir(dest); rErr == nil && len(entries) > 0 {
+			return "", fmt.Errorf("destination %s already exists and is not a git repository", dest)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return "", fmt.Errorf("create parent directory: %w", err)
+	}
+
+	isFullURL := strings.HasPrefix(remote, "http://") ||
+		strings.HasPrefix(remote, "https://") ||
+		strings.HasPrefix(remote, "git@") ||
+		strings.HasPrefix(remote, "ssh://") ||
+		strings.HasPrefix(remote, "file://")
+
+	if !isFullURL {
+		if ghPath, err := exec.LookPath("gh"); err == nil && ghPath != "" {
+			cmd := exec.Command(ghPath, "repo", "clone", remote, dest)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			if err := cmd.Run(); err != nil {
+				msg := strings.TrimSpace(stderr.String())
+				if msg == "" {
+					msg = strings.TrimSpace(stdout.String())
+				}
+				if msg == "" {
+					return "", fmt.Errorf("gh repo clone %s: %w", remote, err)
+				}
+				return "", fmt.Errorf("gh repo clone %s: %w: %s", remote, err, msg)
+			}
+			return dest, nil
+		}
+		remote = "https://github.com/" + strings.TrimSuffix(strings.Trim(remote, "/"), ".git") + ".git"
+	}
+
+	if _, err := runGit("", "clone", remote, dest); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// GuessGitHubRepoFromText scans texts for a GitHub URL and returns "owner/repo" if found.
+func GuessGitHubRepoFromText(texts ...string) string {
+	for _, txt := range texts {
+		for _, field := range strings.Fields(txt) {
+			cleaned := strings.TrimRight(strings.TrimLeft(field, "(<[\"'"), ").,;:]>'\"")
+			if !strings.HasPrefix(cleaned, "https://github.com/") && !strings.HasPrefix(cleaned, "http://github.com/") {
+				continue
+			}
+			u, err := url.Parse(cleaned)
+			if err != nil || !strings.EqualFold(u.Host, "github.com") {
+				continue
+			}
+			parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+			if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+				repo := strings.TrimSuffix(parts[1], ".git")
+				return parts[0] + "/" + repo
+			}
+		}
+	}
+	return ""
 }
