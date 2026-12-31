@@ -336,6 +336,7 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			Body     *string `json:"body"`
 			Assignee *string `json:"assignee"`
 			Priority *int    `json:"priority"`
+			Starred  *bool   `json:"starred"`
 			Summary  *string `json:"summary"`
 		}
 		if err := json.Unmarshal(argsRaw, &args); err != nil {
@@ -350,6 +351,7 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			Body:     args.Body,
 			Assignee: args.Assignee,
 			Priority: args.Priority,
+			Starred:  args.Starred,
 			Summary:  args.Summary,
 		}
 		if args.Status != nil && strings.TrimSpace(*args.Status) == store.StatusDone {
@@ -381,6 +383,26 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			"task":     t,
 			"promoted": promoted,
 		}, false
+
+	case "kanban_star", "kanban_unstar":
+		var args struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := json.Unmarshal(argsRaw, &args); err != nil {
+			return map[string]string{"error": err.Error()}, true
+		}
+		if strings.TrimSpace(args.TaskID) == "" {
+			return map[string]string{"error": "task_id is required"}, true
+		}
+		starred := name == "kanban_star"
+		t, _, err := srv.store.UpdateTask(args.TaskID, store.UpdateTaskInput{Starred: &starred})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return map[string]string{"error": "task not found"}, true
+			}
+			return map[string]string{"error": err.Error()}, true
+		}
+		return t, false
 
 	case "kanban_block":
 		var args struct {
@@ -675,7 +697,30 @@ func toolDefinitions() []toolDef {
 					"body":     map[string]any{"type": "string", "description": "Updated body"},
 					"assignee": map[string]any{"type": "string", "description": "Updated assignee"},
 					"priority": map[string]any{"type": "integer", "description": "Updated priority 1-4"},
+					"starred":  map[string]any{"type": "boolean", "description": "Star or unstar the task"},
 					"summary":  map[string]any{"type": "string", "description": "Concise handoff summary"},
+				},
+				"required": []string{"task_id"},
+			},
+		},
+		{
+			Name:        "kanban_star",
+			Description: "Star a task so it is highlighted and sorted to the top of its column.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id": map[string]any{"type": "string", "description": "Task ID"},
+				},
+				"required": []string{"task_id"},
+			},
+		},
+		{
+			Name:        "kanban_unstar",
+			Description: "Remove the star from a task.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id": map[string]any{"type": "string", "description": "Task ID"},
 				},
 				"required": []string{"task_id"},
 			},
