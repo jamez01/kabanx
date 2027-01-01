@@ -471,3 +471,41 @@ func TestTaskStarredAndOrdering(t *testing.T) {
 		t.Fatalf("expected priority ordering after unstar, got %+v", tasks)
 	}
 }
+
+func TestMigrateDropsAssigneeColumn(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	if _, err := s.db.Exec(`ALTER TABLE tasks ADD COLUMN assignee TEXT NOT NULL DEFAULT 'coder';`); err != nil {
+		_ = s.Close()
+		t.Fatalf("add legacy assignee column: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close initial: %v", err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open migrated: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	rows, err := s2.db.Query(`PRAGMA table_info(tasks);`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			t.Fatalf("Scan table_info: %v", err)
+		}
+		if name == "assignee" {
+			t.Fatalf("expected assignee column to be dropped by migration")
+		}
+	}
+}

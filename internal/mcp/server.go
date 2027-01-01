@@ -281,7 +281,6 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			Title       string   `json:"title"`
 			Body        string   `json:"body"`
 			Status      string   `json:"status"`
-			Assignee    string   `json:"assignee"`
 			ParentID    *string  `json:"parent_id"`
 			Priority    int      `json:"priority"`
 			DependsOn   []string `json:"depends_on"`
@@ -314,7 +313,6 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			Title:       args.Title,
 			Body:        args.Body,
 			Status:      args.Status,
-			Assignee:    args.Assignee,
 			ParentID:    args.ParentID,
 			Priority:    args.Priority,
 		})
@@ -334,7 +332,6 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			Status   *string `json:"status"`
 			Title    *string `json:"title"`
 			Body     *string `json:"body"`
-			Assignee *string `json:"assignee"`
 			Priority *int    `json:"priority"`
 			Starred  *bool   `json:"starred"`
 			Summary  *string `json:"summary"`
@@ -349,7 +346,6 @@ func (srv *Server) callTool(name string, argsRaw json.RawMessage) (any, bool) {
 			Status:   args.Status,
 			Title:    args.Title,
 			Body:     args.Body,
-			Assignee: args.Assignee,
 			Priority: args.Priority,
 			Starred:  args.Starred,
 			Summary:  args.Summary,
@@ -677,7 +673,6 @@ func toolDefinitions() []toolDef {
 					"title":        map[string]any{"type": "string", "description": "Concise task title"},
 					"body":         map[string]any{"type": "string", "description": "Detailed task requirements"},
 					"status":       map[string]any{"type": "string", "description": "Optional initial status (triage, todo, ready)"},
-					"assignee":     map[string]any{"type": "string", "description": "Optional assignee (default: coder)"},
 					"parent_id":    map[string]any{"type": "string", "description": "Optional parent task ID"},
 					"depends_on":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional list of task IDs this task depends on"},
 					"priority":     map[string]any{"type": "integer", "description": "Priority 1 (highest) to 4 (lowest), default 2"},
@@ -695,7 +690,6 @@ func toolDefinitions() []toolDef {
 					"status":   map[string]any{"type": "string", "description": "New status"},
 					"title":    map[string]any{"type": "string", "description": "Updated title"},
 					"body":     map[string]any{"type": "string", "description": "Updated body"},
-					"assignee": map[string]any{"type": "string", "description": "Updated assignee"},
 					"priority": map[string]any{"type": "integer", "description": "Updated priority 1-4"},
 					"starred":  map[string]any{"type": "boolean", "description": "Star or unstar the task"},
 					"summary":  map[string]any{"type": "string", "description": "Concise handoff summary"},

@@ -92,7 +92,6 @@ func (s *Store) migrate() error {
 			parent_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
 			title TEXT NOT NULL,
 			body TEXT NOT NULL DEFAULT '',
-			assignee TEXT NOT NULL DEFAULT 'coder',
 			status TEXT NOT NULL CHECK (status IN ('triage', 'todo', 'ready', 'running', 'blocked', 'waiting', 'review', 'done', 'failed', 'ignored')),
 			priority INTEGER NOT NULL DEFAULT 2,
 			starred INTEGER NOT NULL DEFAULT 0,
@@ -236,6 +235,11 @@ func (s *Store) ensureTaskColumns() error {
 			}
 		}
 	}
+	if existing["assignee"] {
+		if _, err := s.db.Exec(`ALTER TABLE tasks DROP COLUMN assignee;`); err != nil {
+			return fmt.Errorf("drop column assignee: %w", err)
+		}
+	}
 	return s.ensureStatusCheck()
 }
 
@@ -272,7 +276,6 @@ func (s *Store) ensureStatusCheck() error {
 			parent_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
 			title TEXT NOT NULL,
 			body TEXT NOT NULL DEFAULT '',
-			assignee TEXT NOT NULL DEFAULT 'coder',
 			status TEXT NOT NULL CHECK (status IN ('triage', 'todo', 'ready', 'running', 'blocked', 'waiting', 'review', 'done', 'failed', 'ignored')),
 			priority INTEGER NOT NULL DEFAULT 2,
 			starred INTEGER NOT NULL DEFAULT 0,
@@ -293,8 +296,8 @@ func (s *Store) ensureStatusCheck() error {
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
-		`INSERT INTO tasks_new (id, project_slug, parent_id, title, body, assignee, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, attempts, max_attempts, created_at, updated_at)
-		 SELECT id, project_slug, parent_id, title, body, assignee, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, attempts, max_attempts, created_at, updated_at FROM tasks;`,
+		`INSERT INTO tasks_new (id, project_slug, parent_id, title, body, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, attempts, max_attempts, created_at, updated_at)
+		 SELECT id, project_slug, parent_id, title, body, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, attempts, max_attempts, created_at, updated_at FROM tasks;`,
 		`DROP TABLE tasks;`,
 		`ALTER TABLE tasks_new RENAME TO tasks;`,
 		`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);`,

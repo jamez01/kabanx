@@ -31,8 +31,8 @@ kabanx mcp [--db /path/to/kabanx.db]
 | --- | --- | --- | --- |
 | `kanban_list` | — | `project_slug`, `status` | List tasks across one or all projects, optionally filtered by status. |
 | `kanban_show` | `task_id` | — | Return full task detail: project metadata, parent title/summary, child statuses, `task_messages` thread, and recent events. |
-| `kanban_create` | `project_slug`, `title`, `body` | `status`, `assignee`, `parent_id`, `priority` | Create a task or parent/child task. Includes a normalized-title deduplication guard against open tasks (same project, or any project when normalized title length is ≥ 16 chars). |
-| `kanban_update` | `task_id` | `status`, `title`, `body`, `assignee`, `priority`, `summary` | Update task fields or status. Moving to `done` checks that the worktree has no uncommitted changes, removes the worktree, and promotes eligible child tasks. |
+| `kanban_create` | `project_slug`, `title`, `body` | `status`, `parent_id`, `priority` | Create a task or parent/child task. Includes a normalized-title deduplication guard against open tasks (same project, or any project when normalized title length is ≥ 16 chars). |
+| `kanban_update` | `task_id` | `status`, `title`, `body`, `priority`, `summary` | Update task fields or status. Moving to `done` checks that the worktree has no uncommitted changes, removes the worktree, and promotes eligible child tasks. |
 | `kanban_block` | `task_id`, `reason` | `requested_tools` | Move a task to `blocked` with a question, blocker reason, or comma-separated tool permission request for one-click approval. |
 | `kanban_reply` | `task_id`, `reply` | — | Reply to a blocked or failed task, clear `blocked_reason`, move it back to `ready`, and emit an unblocked event. |
 | `kanban_message` | `task_id`, `body` | `author` | Append a message to a task's thread (`user`, `manager`, `worker`; default `user`) without changing status. |

@@ -52,7 +52,7 @@ Connection pooling is kept modest (`SetMaxOpenConns(4)`, `SetMaxIdleConns(2)`). 
 - **`projects`** — Registered Git repositories keyed by `slug` (`name`, unique `repo_path`, `base_branch`, `allowed_tools`, `active`, `created_at`).
 - **`tasks`** — Kanban cards keyed by `id` (e.g., `t_ab12cd`), linked to `projects(slug)` with `ON DELETE CASCADE` and optional self-referencing `parent_id` with `ON DELETE SET NULL`.
   - Allowed statuses: `triage`, `todo`, `ready`, `running`, `blocked`, `waiting`, `review`, `done`, `failed`, `ignored`.
-  - Stores `priority`, `assignee`, `worktree_path`, `branch`, `pr_url`, `extra_allowed_tools`, `requested_tools`, `agent_provider`, `agent_effort`, `summary`, `blocked_reason`, `attempts`, `max_attempts`, `created_at`, `updated_at`.
+  - Stores `priority`, `worktree_path`, `branch`, `pr_url`, `extra_allowed_tools`, `requested_tools`, `agent_provider`, `agent_effort`, `summary`, `blocked_reason`, `attempts`, `max_attempts`, `created_at`, `updated_at`.
 - **`task_messages`** — Chronological conversation thread (`user`, `manager`, `worker`) per task.
 - **`events`** — Audit log of board transitions, triage decisions, and lifecycle events.
 - **`settings`** — Key-value JSON store for `discovery_config`, `github_sync_state`, `ai_config`, `global_tool_permissions`, `mcp_config`, and `prompt_config`.
