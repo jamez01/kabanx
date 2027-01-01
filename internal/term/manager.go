@@ -6,8 +6,11 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"kabanx/internal/provider"
 )
 
 const (
@@ -20,6 +23,9 @@ const (
 
 	RoleAgent = "agent"
 	RoleShell = "shell"
+
+	SourceTerminal = "terminal"
+	SourceWorker   = "worker"
 )
 
 // NormalizeRole maps empty/unknown roles to RoleShell.
@@ -36,16 +42,51 @@ func sessionKey(taskID, role string) string {
 
 // Snapshot describes the current state of a task's terminal session.
 type Snapshot struct {
-	TaskID    string `json:"task_id"`
-	Role      string `json:"role"`
-	Label     string `json:"label"`
-	IsAgent   bool   `json:"is_agent"`
-	Running   bool   `json:"running"`
-	ExitCode  int    `json:"exit_code"`
-	Cwd       string `json:"cwd"`
-	BufferB64 string `json:"buffer_b64"`
-	Cols      int    `json:"cols"`
-	Rows      int    `json:"rows"`
+	TaskID                 string `json:"task_id"`
+	Role                   string `json:"role"`
+	Label                  string `json:"label"`
+	Source                 string `json:"source,omitempty"`
+	IsAgent                bool   `json:"is_agent"`
+	Running                bool   `json:"running"`
+	ExitCode               int    `json:"exit_code"`
+	Cwd                    string `json:"cwd"`
+	BufferB64              string `json:"buffer_b64"`
+	Cols                   int    `json:"cols"`
+	Rows                   int    `json:"rows"`
+	StartedAt              int64  `json:"started_at,omitempty"`
+	LastOutputAt           int64  `json:"last_output_at,omitempty"`
+	LastMeaningfulOutputAt int64  `json:"last_meaningful_output_at,omitempty"`
+	LastInputAt            int64  `json:"last_input_at,omitempty"`
+	OutputBytes            int64  `json:"output_bytes,omitempty"`
+	IdleSeconds            int64  `json:"idle_seconds,omitempty"`
+}
+
+// SessionInfo is a lightweight status and activity summary for an active session
+// without copying the scrollback ring buffer.
+type SessionInfo struct {
+	TaskID                 string `json:"task_id"`
+	Role                   string `json:"role"`
+	Label                  string `json:"label"`
+	Source                 string `json:"source,omitempty"`
+	IsAgent                bool   `json:"is_agent"`
+	Running                bool   `json:"running"`
+	StartedAt              int64  `json:"started_at,omitempty"`
+	LastOutputAt           int64  `json:"last_output_at,omitempty"`
+	LastMeaningfulOutputAt int64  `json:"last_meaningful_output_at,omitempty"`
+	LastInputAt            int64  `json:"last_input_at,omitempty"`
+	OutputBytes            int64  `json:"output_bytes,omitempty"`
+	IdleSeconds            int64  `json:"idle_seconds"`
+}
+
+// ExitSummary is delivered to the optional OnExit callback when a session ends.
+type ExitSummary struct {
+	TaskID   string
+	Role     string
+	IsAgent  bool
+	Source   string
+	ExitCode int
+	Manual   bool
+	Output   string
 }
 
 // StartEvent is emitted as "term:started".
@@ -140,37 +181,102 @@ func (r *ringBuffer) Bytes() []byte {
 }
 
 type session struct {
-	taskID   string
-	role     string
-	label    string
-	isAgent  bool
-	cwd      string
-	pty      ptyHandle
-	ring     *ringBuffer
-	logW     io.Writer
-	mu       sync.Mutex
-	running  bool
-	exitCode int
-	cols     int
-	rows     int
-	closed   bool
-	doneCh   chan struct{}
+	taskID                 string
+	role                   string
+	label                  string
+	source                 string
+	isAgent                bool
+	cwd                    string
+	pty                    ptyHandle
+	ring                   *ringBuffer
+	logW                   io.Writer
+	mu                     sync.Mutex
+	running                bool
+	exitCode               int
+	cols                   int
+	rows                   int
+	closed                 bool
+	stoppedManually        bool
+	startedAt              time.Time
+	lastOutputAt           time.Time
+	lastMeaningfulOutputAt time.Time
+	lastInputAt            time.Time
+	outputBytes            int64
+	doneCh                 chan struct{}
 }
 
-func (s *session) snapshot() Snapshot {
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+func (s *session) idleSecondsLocked(now time.Time) int64 {
+	last := s.startedAt
+	if s.lastMeaningfulOutputAt.After(last) {
+		last = s.lastMeaningfulOutputAt
+	}
+	if s.lastInputAt.After(last) {
+		last = s.lastInputAt
+	}
+	if last.IsZero() {
+		return 0
+	}
+	d := now.Sub(last)
+	if d < 0 {
+		return 0
+	}
+	return int64(d.Seconds())
+}
+
+func hasMeaningfulOutput(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	return strings.TrimSpace(provider.StripANSI(string(p))) != ""
+}
+
+func (s *session) snapshot(now time.Time) Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Snapshot{
-		TaskID:    s.taskID,
-		Role:      s.role,
-		Label:     s.label,
-		IsAgent:   s.isAgent,
-		Running:   s.running,
-		ExitCode:  s.exitCode,
-		Cwd:       s.cwd,
-		BufferB64: base64.StdEncoding.EncodeToString(s.ring.Bytes()),
-		Cols:      s.cols,
-		Rows:      s.rows,
+		TaskID:                 s.taskID,
+		Role:                   s.role,
+		Label:                  s.label,
+		Source:                 s.source,
+		IsAgent:                s.isAgent,
+		Running:                s.running,
+		ExitCode:               s.exitCode,
+		Cwd:                    s.cwd,
+		BufferB64:              base64.StdEncoding.EncodeToString(s.ring.Bytes()),
+		Cols:                   s.cols,
+		Rows:                   s.rows,
+		StartedAt:              unixOrZero(s.startedAt),
+		LastOutputAt:           unixOrZero(s.lastOutputAt),
+		LastMeaningfulOutputAt: unixOrZero(s.lastMeaningfulOutputAt),
+		LastInputAt:            unixOrZero(s.lastInputAt),
+		OutputBytes:            s.outputBytes,
+		IdleSeconds:            s.idleSecondsLocked(now),
+	}
+}
+
+func (s *session) info(now time.Time) SessionInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return SessionInfo{
+		TaskID:                 s.taskID,
+		Role:                   s.role,
+		Label:                  s.label,
+		Source:                 s.source,
+		IsAgent:                s.isAgent,
+		Running:                s.running,
+		StartedAt:              unixOrZero(s.startedAt),
+		LastOutputAt:           unixOrZero(s.lastOutputAt),
+		LastMeaningfulOutputAt: unixOrZero(s.lastMeaningfulOutputAt),
+		LastInputAt:            unixOrZero(s.lastInputAt),
+		OutputBytes:            s.outputBytes,
+		IdleSeconds:            s.idleSecondsLocked(now),
 	}
 }
 
@@ -180,6 +286,7 @@ type CommandSpec struct {
 	Role    string
 	Cwd     string
 	Label   string
+	Source  string // SourceTerminal (default) or SourceWorker
 	IsAgent bool
 	Bin     string
 	Args    []string
@@ -195,6 +302,8 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	emit     func(eventName string, payload any)
+	onExit   func(ExitSummary)
+	now      func() time.Time
 	starter  func(cwd string, cols, rows int) (ptyHandle, error)
 	cmdStart func(cwd, bin string, args []string, cols, rows int) (ptyHandle, error)
 }
@@ -204,9 +313,35 @@ func NewManager(emit func(eventName string, payload any)) *Manager {
 	return &Manager{
 		sessions: make(map[string]*session),
 		emit:     emit,
+		now:      time.Now,
 		starter:  startPTY,
 		cmdStart: startPTYCommand,
 	}
+}
+
+// SetOnExit registers a callback invoked after a session exits (naturally or manually).
+func (m *Manager) SetOnExit(fn func(ExitSummary)) {
+	m.mu.Lock()
+	m.onExit = fn
+	m.mu.Unlock()
+}
+
+// SetClock overrides the clock used for activity timestamps and idle calculations.
+func (m *Manager) SetClock(fn func() time.Time) {
+	m.mu.Lock()
+	if fn == nil {
+		m.now = time.Now
+	} else {
+		m.now = fn
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) currentTime() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
 }
 
 func clampSize(cols, rows int) (int, int) {
@@ -258,7 +393,7 @@ func (m *Manager) GetRunning(taskID, role string, cols, rows int) (Snapshot, boo
 	if changed {
 		_ = existing.pty.Resize(cols, rows)
 	}
-	return existing.snapshot(), true
+	return existing.snapshot(m.currentTime()), true
 }
 
 // Start returns an existing running shell session for taskID (replaying its ring buffer),
@@ -281,18 +416,21 @@ func (m *Manager) Start(taskID, cwd string, cols, rows int) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("start terminal: %w", err)
 	}
 
+	now := m.currentTime()
 	s := &session{
-		taskID:  taskID,
-		role:    RoleShell,
-		label:   "Shell",
-		isAgent: false,
-		cwd:     cwd,
-		pty:     h,
-		ring:    newRingBuffer(defaultRingSize),
-		running: true,
-		cols:    cols,
-		rows:    rows,
-		doneCh:  make(chan struct{}),
+		taskID:    taskID,
+		role:      RoleShell,
+		label:     "Shell",
+		source:    SourceTerminal,
+		isAgent:   false,
+		cwd:       cwd,
+		pty:       h,
+		ring:      newRingBuffer(defaultRingSize),
+		running:   true,
+		cols:      cols,
+		rows:      rows,
+		startedAt: now,
+		doneCh:    make(chan struct{}),
 	}
 
 	m.mu.Lock()
@@ -307,7 +445,7 @@ func (m *Manager) Start(taskID, cwd string, cols, rows int) (Snapshot, error) {
 	})
 	go m.pumpSession(s)
 
-	return s.snapshot(), nil
+	return s.snapshot(now), nil
 }
 
 // Restart stops any existing shell session for taskID and starts a fresh shell in cwd.
@@ -363,19 +501,26 @@ func (m *Manager) StartCommand(spec CommandSpec) (Snapshot, error) {
 			label = "Shell"
 		}
 	}
+	source := spec.Source
+	if source == "" {
+		source = SourceTerminal
+	}
+	now := m.currentTime()
 	s := &session{
-		taskID:  spec.TaskID,
-		role:    role,
-		label:   label,
-		isAgent: spec.IsAgent,
-		cwd:     spec.Cwd,
-		pty:     h,
-		ring:    newRingBuffer(defaultRingSize),
-		logW:    spec.LogW,
-		running: true,
-		cols:    cols,
-		rows:    rows,
-		doneCh:  make(chan struct{}),
+		taskID:    spec.TaskID,
+		role:      role,
+		label:     label,
+		source:    source,
+		isAgent:   spec.IsAgent,
+		cwd:       spec.Cwd,
+		pty:       h,
+		ring:      newRingBuffer(defaultRingSize),
+		logW:      spec.LogW,
+		running:   true,
+		cols:      cols,
+		rows:      rows,
+		startedAt: now,
+		doneCh:    make(chan struct{}),
 	}
 
 	m.mu.Lock()
@@ -390,7 +535,7 @@ func (m *Manager) StartCommand(spec CommandSpec) (Snapshot, error) {
 	})
 	go m.pumpSession(s)
 
-	return s.snapshot(), nil
+	return s.snapshot(now), nil
 }
 
 // WaitSession blocks until (taskID, role)'s session exits and returns its exit code.
@@ -423,6 +568,15 @@ func (m *Manager) pumpSession(s *session) {
 			if n > 0 {
 				cp := make([]byte, n)
 				copy(cp, buf[:n])
+				ts := m.currentTime()
+				meaningful := hasMeaningfulOutput(cp)
+				s.mu.Lock()
+				s.lastOutputAt = ts
+				s.outputBytes += int64(n)
+				if meaningful {
+					s.lastMeaningfulOutputAt = ts
+				}
+				s.mu.Unlock()
 				s.ring.Write(cp)
 				if s.logW != nil {
 					_, _ = s.logW.Write(cp)
@@ -479,6 +633,7 @@ loop:
 	s.running = false
 	s.exitCode = exitCode
 	alreadyClosed := s.closed
+	manual := s.stoppedManually
 	s.closed = true
 	s.mu.Unlock()
 	if !alreadyClosed {
@@ -497,7 +652,20 @@ loop:
 	if m.sessions[key] == s {
 		delete(m.sessions, key)
 	}
+	onExit := m.onExit
 	m.mu.Unlock()
+
+	if onExit != nil {
+		onExit(ExitSummary{
+			TaskID:   s.taskID,
+			Role:     s.role,
+			IsAgent:  s.isAgent,
+			Source:   s.source,
+			ExitCode: exitCode,
+			Manual:   manual,
+			Output:   string(s.ring.Bytes()),
+		})
+	}
 }
 
 // Write sends input data to the task's running PTY for the given role.
@@ -516,6 +684,11 @@ func (m *Manager) Write(taskID, role, data string) error {
 		return fmt.Errorf("%s terminal session for task %s is not running", NormalizeRole(role), taskID)
 	}
 	_, err := s.pty.Write([]byte(data))
+	if err == nil {
+		s.mu.Lock()
+		s.lastInputAt = m.currentTime()
+		s.mu.Unlock()
+	}
 	return err
 }
 
@@ -556,6 +729,7 @@ func (m *Manager) Stop(taskID, role string) error {
 	s.mu.Lock()
 	alreadyClosed := s.closed
 	s.closed = true
+	s.stoppedManually = true
 	s.running = false
 	s.mu.Unlock()
 
@@ -588,6 +762,47 @@ func (m *Manager) ListActive() []string {
 		out = append(out, id)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// HasRunningAgent reports whether taskID currently has a running agent terminal session.
+func (m *Manager) HasRunningAgent(taskID string) bool {
+	key := sessionKey(taskID, RoleAgent)
+	m.mu.Lock()
+	s, ok := m.sessions[key]
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	s.mu.Lock()
+	running := s.running && s.isAgent
+	s.mu.Unlock()
+	return running
+}
+
+// ListSessionInfos returns lightweight activity summaries for all running sessions.
+func (m *Manager) ListSessionInfos() []SessionInfo {
+	now := m.currentTime()
+	m.mu.Lock()
+	sessions := make([]*session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+
+	var out []SessionInfo
+	for _, s := range sessions {
+		info := s.info(now)
+		if info.Running {
+			out = append(out, info)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TaskID != out[j].TaskID {
+			return out[i].TaskID < out[j].TaskID
+		}
+		return out[i].Role < out[j].Role
+	})
 	return out
 }
 

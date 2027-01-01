@@ -106,12 +106,29 @@ func (e *Engine) Start(ctx context.Context) {
 	go e.loop(ctx)
 }
 
+// IdleTerminalTimeout is how long an idle terminal session may remain open
+// when its task is in done, failed, or ignored status before being closed.
+const IdleTerminalTimeout = 60 * time.Minute
+
+// IsTerminalStatus reports whether status is a terminal column (done, failed, or ignored).
+func IsTerminalStatus(status string) bool {
+	switch status {
+	case store.StatusDone, store.StatusFailed, store.StatusIgnored:
+		return true
+	default:
+		return false
+	}
+}
+
 // SetTermManager attaches a PTY session manager so workers run interactively
 // inside each task card's Terminal tab.
 func (e *Engine) SetTermManager(tm *term.Manager) {
 	e.mu.Lock()
 	e.term = tm
 	e.mu.Unlock()
+	if tm != nil {
+		tm.SetOnExit(e.handleTerminalExit)
+	}
 }
 
 // CancelTaskWorker cancels an actively running worker process for taskID.
@@ -172,27 +189,123 @@ func (e *Engine) releaseInactiveRunners() {
 	}
 }
 
-// reapDoneSessions stops workers and terminals for any task that was marked done
-// externally (for example, via the MCP CLI subprocess), and frees runner slots
-// for any task that is no longer running.
+// reapDoneSessions frees runner slots for any task that is no longer running.
+// Terminals for done, failed, or ignored tasks stay open until they hit
+// IdleTerminalTimeout in reapIdleTerminals rather than closing immediately.
 func (e *Engine) reapDoneSessions() {
 	e.releaseInactiveRunners()
-	seen := make(map[string]bool)
+}
+
+// reapIdleTerminals closes terminal sessions that have been idle for at least
+// IdleTerminalTimeout, but only when their task is in done, failed, or ignored status.
+func (e *Engine) reapIdleTerminals() int {
 	e.mu.Lock()
 	tm := e.term
-	for id := range e.workerCancels {
-		seen[id] = true
-	}
 	e.mu.Unlock()
-	if tm != nil {
-		for _, id := range tm.ListActive() {
-			seen[id] = true
+	if tm == nil {
+		return 0
+	}
+	thresholdSec := int64(IdleTerminalTimeout.Seconds())
+	closed := 0
+	for _, info := range tm.ListSessionInfos() {
+		if !info.Running || info.IdleSeconds < thresholdSec {
+			continue
+		}
+		t, err := e.store.GetTask(info.TaskID)
+		if err != nil || t == nil || !IsTerminalStatus(t.Status) {
+			continue
+		}
+		if err := tm.Stop(info.TaskID, info.Role); err == nil {
+			closed++
+			e.setLastMessage(fmt.Sprintf("Closed idle %s terminal for %s (%s)", info.Role, info.TaskID, t.Status))
+			e.emit("engine:status")
 		}
 	}
-	for id := range seen {
-		if t, err := e.store.GetTask(id); err == nil && t.Status == store.StatusDone {
-			e.StopTaskSessions(id)
+	return closed
+}
+
+// handleTerminalExit evaluates the card status when an interactive agent terminal
+// exits while its task is still marked running.
+func (e *Engine) handleTerminalExit(summary term.ExitSummary) {
+	if !summary.IsAgent || summary.Source != term.SourceTerminal {
+		return
+	}
+	task, err := e.store.GetTask(summary.TaskID)
+	if err != nil || task == nil || task.Status != store.StatusRunning {
+		return
+	}
+
+	proj, _ := e.store.GetProject(task.ProjectSlug)
+	projSlug := task.ProjectSlug
+	if proj != nil {
+		projSlug = proj.Slug
+	}
+
+	// 1. Check for permission denials on natural exit.
+	if !summary.Manual {
+		if denials := provider.ExtractPermissionDenials("", summary.Output, ""); len(denials) > 0 {
+			reason, patterns := formatPermissionRequest(denials)
+			if _, bErr := e.store.BlockForPermissions(task.ID, reason, patterns, "worker"); bErr == nil {
+				notify.Send("kabanx: Permission Requested", fmt.Sprintf("[%s] %s — %s", projSlug, task.Title, reason))
+				e.emit("board:updated")
+				return
+			}
 		}
+	}
+
+	// 2. Manual close while running: move to blocked so the engine won't auto-requeue/dispatch unexpectedly.
+	if summary.Manual {
+		reason := "Interactive agent terminal was closed while task was running. Review progress or reply to resume."
+		if _, bErr := e.store.BlockTask(task.ID, reason, "system"); bErr == nil {
+			e.emit("board:updated")
+		}
+		return
+	}
+
+	// 3. Non-zero exit code: move to blocked so user can inspect the error.
+	if summary.ExitCode != 0 {
+		reason := fmt.Sprintf("Interactive agent terminal exited with code %d while task was running.", summary.ExitCode)
+		if _, bErr := e.store.BlockTask(task.ID, reason, "system"); bErr == nil {
+			notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s — %s", projSlug, task.Title, reason))
+			e.emit("board:updated")
+		}
+		return
+	}
+
+	// 4. Clean exit (code 0) without updating status: inspect worktree for progress.
+	wtPath := ""
+	if task.WorktreePath != nil && strings.TrimSpace(*task.WorktreePath) != "" {
+		wtPath = strings.TrimSpace(*task.WorktreePath)
+	}
+	baseBranch := "main"
+	if proj != nil && strings.TrimSpace(proj.BaseBranch) != "" {
+		baseBranch = proj.BaseBranch
+	}
+	hasChanges := false
+	ahead := 0
+	if wtPath != "" {
+		if dirty, _, dErr := gitutil.HasUncommittedChanges(wtPath); dErr == nil && dirty {
+			hasChanges = true
+		}
+		ahead = gitutil.CountAheadCommits(wtPath, baseBranch)
+	}
+	if hasChanges || ahead > 0 {
+		reviewStatus := store.StatusReview
+		msg := "Interactive agent exited cleanly with changes in the worktree; moved to review."
+		if _, _, uErr := e.store.UpdateTask(task.ID, store.UpdateTaskInput{
+			Status:  &reviewStatus,
+			Summary: &msg,
+		}); uErr == nil {
+			notify.Send("kabanx: Ready for Review", fmt.Sprintf("[%s] %s is ready for review", projSlug, task.Title))
+			e.emit("board:updated")
+		}
+		return
+	}
+
+	reason := "Interactive agent exited cleanly without updating task status or modifying the worktree."
+	if _, bErr := e.store.BlockTask(task.ID, reason, "system"); bErr == nil {
+		notify.Send("kabanx: Task Blocked", fmt.Sprintf("[%s] %s — %s", projSlug, task.Title, reason))
+		e.emit("board:updated")
 	}
 }
 
@@ -301,6 +414,7 @@ func (e *Engine) loop(ctx context.Context) {
 				e.tick(ctx)
 			}
 		case <-schedTicker.C:
+			e.reapIdleTerminals()
 			e.checkScheduledDiscovery(ctx)
 		case <-e.syncWakeCh:
 			e.checkScheduledDiscovery(ctx)
@@ -481,9 +595,15 @@ func (e *Engine) tick(ctx context.Context) {
 		return
 	}
 
+	e.mu.Lock()
+	tm := e.term
+	e.mu.Unlock()
+
 	var triageTasks, readyTasks, runningTasks, blockedTasks []store.Task
 	runningByProject := make(map[string]bool)
+	taskProjectByID := make(map[string]string, len(allTasks))
 	for _, t := range allTasks {
+		taskProjectByID[t.ID] = t.ProjectSlug
 		if _, ok := activeProjects[t.ProjectSlug]; !ok {
 			continue
 		}
@@ -497,6 +617,16 @@ func (e *Engine) tick(ctx context.Context) {
 			runningByProject[t.ProjectSlug] = true
 		case store.StatusBlocked:
 			blockedTasks = append(blockedTasks, t)
+		}
+	}
+	// Treat any active agent terminal session as occupying its project slot.
+	if tm != nil {
+		for _, info := range tm.ListSessionInfos() {
+			if info.Running && info.IsAgent {
+				if slug, ok := taskProjectByID[info.TaskID]; ok {
+					runningByProject[slug] = true
+				}
+			}
 		}
 	}
 
@@ -572,6 +702,10 @@ func (e *Engine) tick(ctx context.Context) {
 	for _, cand := range ordered {
 		if dispatched >= availableSlots {
 			break
+		}
+		// Never auto-dispatch a task that already has a live agent terminal session.
+		if tm != nil && tm.HasRunningAgent(cand.ID) {
+			continue
 		}
 		// Enforce at most 1 concurrent writer per project_slug.
 		if runningByProject[cand.ProjectSlug] {
@@ -705,6 +839,21 @@ func (e *Engine) EffectiveAllowedTools(role, projectTools string, extra *string)
 		extraStr = *extra
 	}
 	return store.MergeToolLists(globalForRole, projectTools, extraStr, "mcp__kabanx__*", wildcards)
+}
+
+// WorkerPrompt builds the core task-tracking prompt shared by background workers
+// and interactive terminal agent sessions.
+func WorkerPrompt(taskID, projectSlug string, exitWhenDone bool) string {
+	if exitWhenDone {
+		return fmt.Sprintf(
+			"Claimed task %s in project %s. Call kanban_show('%s') first to read requirements, parent handoff summary, and any user replies in task_messages. Complete the work in this worktree. If a tool or command fails because you don't have permission (denied/not allowed), do NOT give up or keep retrying — call kanban_block('%s', reason='Permission needed: <exact tool/command and why>', requested_tools='<comma-separated tool patterns like Bash(gh pr *)>') and exit. If you are waiting on another person, external team, or PR review (not the user's own decision), call kanban_update('%s', status='waiting', summary='<who/what we are waiting on>') and exit. If you need the user's own input or decision to proceed, call kanban_block('%s', reason='<specific question or blocker>') and exit. When finished, call kanban_update('%s', status='review', summary='<concise handoff>') and exit.",
+			taskID, projectSlug, taskID, taskID, taskID, taskID, taskID,
+		)
+	}
+	return fmt.Sprintf(
+		"Working on task %s in project %s. Call kanban_show('%s') first to read requirements, parent handoff summary, and any user replies in task_messages. Keep the card updated as you work so its state reflects your progress: call kanban_update('%s', summary='<brief progress update>') when reaching milestones. If a tool or command fails because you don't have permission (denied/not allowed), call kanban_block('%s', reason='Permission needed: <exact tool/command and why>', requested_tools='<comma-separated tool patterns like Bash(gh pr *)>'). If you are waiting on another person, external team, or PR review, call kanban_update('%s', status='waiting', summary='<who/what we are waiting on>'). If you need the user's own input or decision to proceed, call kanban_block('%s', reason='<specific question or blocker>'). When finished, call kanban_update('%s', status='review', summary='<concise handoff>').",
+		taskID, projectSlug, taskID, taskID, taskID, taskID, taskID, taskID,
+	)
 }
 
 // CorePromptPreview returns a read-only summary of the built-in context prompt
@@ -967,10 +1116,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 	}
 	defer cleanup()
 
-	basePrompt := fmt.Sprintf(
-		"Claimed task %s in project %s. Call kanban_show('%s') first to read requirements, parent handoff summary, and any user replies in task_messages. Complete the work in this worktree. If a tool or command fails because you don't have permission (denied/not allowed), do NOT give up or keep retrying — call kanban_block('%s', reason='Permission needed: <exact tool/command and why>', requested_tools='<comma-separated tool patterns like Bash(gh pr *)>') and exit. If you are waiting on another person, external team, or PR review (not the user's own decision), call kanban_update('%s', status='waiting', summary='<who/what we are waiting on>') and exit. If you need the user's own input or decision to proceed, call kanban_block('%s', reason='<specific question or blocker>') and exit. When finished, call kanban_update('%s', status='review', summary='<concise handoff>') and exit.",
-		task.ID, proj.Slug, task.ID, task.ID, task.ID, task.ID, task.ID,
-	)
+	basePrompt := WorkerPrompt(task.ID, proj.Slug, true)
 	prompt := e.AppendRolePrompt(basePrompt, store.RoleWorker)
 
 	allowedTools := e.EffectiveAllowedTools(store.RoleWorker, proj.AllowedTools, task.ExtraAllowedTools)
@@ -1018,6 +1164,7 @@ func (e *Engine) runWorker(parentCtx context.Context, claudePath string, proj st
 			Role:    term.RoleAgent,
 			Cwd:     actualWtPath,
 			Label:   provLabel,
+			Source:  term.SourceWorker,
 			IsAgent: true,
 			Bin:     runBin,
 			Args:    args,

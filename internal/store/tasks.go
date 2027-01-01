@@ -46,7 +46,6 @@ type Task struct {
 	ParentID      *string `json:"parent_id,omitempty"`
 	Title         string  `json:"title"`
 	Body          string  `json:"body"`
-	Assignee      string  `json:"assignee"`
 	Status        string  `json:"status"`
 	Priority      int     `json:"priority"`
 	Starred       bool    `json:"starred"`
@@ -112,7 +111,6 @@ type CreateTaskInput struct {
 	ParentID      *string `json:"parent_id,omitempty"`
 	Title         string  `json:"title"`
 	Body          string  `json:"body"`
-	Assignee      string  `json:"assignee"`
 	Status        string  `json:"status"`
 	Priority      int     `json:"priority"`
 	MaxAttempts   int     `json:"max_attempts"`
@@ -124,7 +122,6 @@ type UpdateTaskInput struct {
 	Status        *string `json:"status,omitempty"`
 	Title         *string `json:"title,omitempty"`
 	Body          *string `json:"body,omitempty"`
-	Assignee      *string `json:"assignee,omitempty"`
 	Priority      *int    `json:"priority,omitempty"`
 	Starred       *bool   `json:"starred,omitempty"`
 	Summary       *string `json:"summary,omitempty"`
@@ -169,7 +166,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var totalTokens, durationSec sql.NullInt64
 	var costUSD sql.NullFloat64
 	err := row.Scan(
-		&t.ID, &t.ProjectSlug, &parentID, &t.Title, &t.Body, &t.Assignee, &t.Status,
+		&t.ID, &t.ProjectSlug, &parentID, &t.Title, &t.Body, &t.Status,
 		&t.Priority, &starred, &worktreePath, &branch, &prURL, &extraTools, &reqTools, &agentProv, &agentEffort, &summary, &blockedReason,
 		&totalTokens, &costUSD, &durationSec,
 		&t.Attempts, &t.MaxAttempts, &t.CreatedAt, &t.UpdatedAt,
@@ -223,7 +220,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	return &t, nil
 }
 
-const taskCols = `id, project_slug, parent_id, title, body, assignee, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, total_tokens, cost_usd, duration_sec, attempts, max_attempts, created_at, updated_at`
+const taskCols = `id, project_slug, parent_id, title, body, status, priority, starred, worktree_path, branch, pr_url, extra_allowed_tools, requested_tools, agent_provider, agent_effort, summary, blocked_reason, total_tokens, cost_usd, duration_sec, attempts, max_attempts, created_at, updated_at`
 
 func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 	projectSlug := strings.TrimSpace(in.ProjectSlug)
@@ -233,10 +230,6 @@ func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		return nil, errors.New("title is required")
-	}
-	assignee := strings.TrimSpace(in.Assignee)
-	if assignee == "" {
-		assignee = "coder"
 	}
 	priority := in.Priority
 	if priority < 1 || priority > 4 {
@@ -341,9 +334,9 @@ func (s *Store) CreateTask(in CreateTaskInput) (*Task, error) {
 
 	now := nowUnix()
 	_, err = tx.Exec(
-		`INSERT INTO tasks (id, project_slug, parent_id, title, body, assignee, status, priority, agent_provider, agent_effort, attempts, max_attempts, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-		id, projectSlug, parentID, title, in.Body, assignee, status, priority, agentProv, agentEffort, maxAttempts, now, now,
+		`INSERT INTO tasks (id, project_slug, parent_id, title, body, status, priority, agent_provider, agent_effort, attempts, max_attempts, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+		id, projectSlug, parentID, title, in.Body, status, priority, agentProv, agentEffort, maxAttempts, now, now,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert task: %w", err)
@@ -508,9 +501,6 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 	if in.Body != nil {
 		cur.Body = *in.Body
 	}
-	if in.Assignee != nil && strings.TrimSpace(*in.Assignee) != "" {
-		cur.Assignee = strings.TrimSpace(*in.Assignee)
-	}
 	if in.Priority != nil && *in.Priority >= 1 && *in.Priority <= 4 {
 		cur.Priority = *in.Priority
 	}
@@ -606,10 +596,10 @@ func (s *Store) UpdateTask(taskID string, in UpdateTaskInput) (*Task, []string, 
 		starredInt = 1
 	}
 	_, err = tx.Exec(
-		`UPDATE tasks SET title = ?, body = ?, assignee = ?, status = ?, priority = ?, starred = ?,
+		`UPDATE tasks SET title = ?, body = ?, status = ?, priority = ?, starred = ?,
 		 worktree_path = ?, branch = ?, pr_url = ?, extra_allowed_tools = ?, requested_tools = ?, agent_provider = ?, agent_effort = ?, summary = ?, blocked_reason = ?, updated_at = ?
 		 WHERE id = ?`,
-		cur.Title, cur.Body, cur.Assignee, cur.Status, cur.Priority, starredInt,
+		cur.Title, cur.Body, cur.Status, cur.Priority, starredInt,
 		cur.WorktreePath, cur.Branch, cur.PRURL, cur.ExtraAllowedTools, cur.RequestedTools, cur.AgentProvider, cur.AgentEffort, cur.Summary, cur.BlockedReason, cur.UpdatedAt,
 		taskID,
 	)
