@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"kabanx/internal/store"
+	"kabanx/internal/term"
 )
 
 func TestMergeAllowedTools(t *testing.T) {
@@ -423,5 +424,193 @@ func TestWorkerBlocksImmediatelyWhenRepoNotCheckedOutLocally(t *testing.T) {
 	}
 	if after.BlockedReason == nil || !strings.Contains(*after.BlockedReason, "not checked out locally") {
 		t.Fatalf("expected actionable blocked reason, got %v", after.BlockedReason)
+	}
+}
+
+func TestReapIdleTerminalsOnlyClosesTerminalStatusesAfter60m(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "idle.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer s.Close()
+
+	if _, err := s.CreateProject(store.CreateProjectInput{
+		Slug: "proj", Name: "Proj", RepoPath: dir, BaseBranch: "main",
+	}); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	statuses := []string{store.StatusDone, store.StatusFailed, store.StatusIgnored, store.StatusRunning}
+	taskIDs := make(map[string]string, len(statuses))
+	for _, st := range statuses {
+		task, cErr := s.CreateTask(store.CreateTaskInput{
+			ProjectSlug: "proj", Title: "Task " + st, Status: st,
+		})
+		if cErr != nil {
+			t.Fatalf("create task %s: %v", st, cErr)
+		}
+		taskIDs[st] = task.ID
+	}
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	tm := term.NewManager(nil)
+	tm.SetClock(func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	})
+	defer tm.CloseAll()
+
+	for _, st := range statuses {
+		if _, err := tm.StartCommand(term.CommandSpec{
+			TaskID:  taskIDs[st],
+			Role:    term.RoleAgent,
+			Cwd:     dir,
+			Label:   "Test Agent",
+			Source:  term.SourceTerminal,
+			IsAgent: true,
+			Bin:     "/bin/sh",
+			Args:    []string{"-c", "sleep 30"},
+			Cols:    80,
+			Rows:    24,
+		}); err != nil {
+			t.Fatalf("start terminal for %s: %v", st, err)
+		}
+	}
+
+	eng := New(s, dbPath, 3, nil)
+	eng.SetTermManager(tm)
+
+	// reapDoneSessions must NOT immediately close done/failed/ignored terminals.
+	eng.reapDoneSessions()
+	for _, st := range statuses {
+		if !tm.HasRunningAgent(taskIDs[st]) {
+			t.Fatalf("expected %s terminal to stay open after reapDoneSessions", st)
+		}
+	}
+
+	// At 59 minutes idle, nothing should be closed.
+	clockMu.Lock()
+	curTime = curTime.Add(59 * time.Minute)
+	clockMu.Unlock()
+	if closed := eng.reapIdleTerminals(); closed != 0 {
+		t.Fatalf("expected 0 closed at 59m, got %d", closed)
+	}
+
+	// At 60 minutes idle, only done/failed/ignored should close; running stays open.
+	clockMu.Lock()
+	curTime = curTime.Add(1 * time.Minute)
+	clockMu.Unlock()
+	if closed := eng.reapIdleTerminals(); closed != 3 {
+		t.Fatalf("expected 3 closed at 60m, got %d", closed)
+	}
+	for _, st := range []string{store.StatusDone, store.StatusFailed, store.StatusIgnored} {
+		if tm.HasRunningAgent(taskIDs[st]) {
+			t.Fatalf("expected %s terminal closed after 60m idle", st)
+		}
+	}
+	if !tm.HasRunningAgent(taskIDs[store.StatusRunning]) {
+		t.Fatalf("expected running terminal to stay open after 60m idle")
+	}
+}
+
+func TestHandleTerminalExitEvaluatesStatus(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "exit.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer s.Close()
+
+	// Create a temp git repo with an uncommitted change for the review case.
+	dirtyRepo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dirtyRepo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dirtyRepo, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dirtyRepo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dirtyRepo, "change.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.CreateProject(store.CreateProjectInput{
+		Slug: "proj", Name: "Proj", RepoPath: dirtyRepo, BaseBranch: "main",
+	}); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	eng := New(s, dbPath, 2, nil)
+
+	// 1. Clean exit with uncommitted changes -> review
+	tReview, _ := s.CreateTask(store.CreateTaskInput{ProjectSlug: "proj", Title: "Dirty worktree", Status: store.StatusRunning})
+	_, _, _ = s.UpdateTask(tReview.ID, store.UpdateTaskInput{WorktreePath: &dirtyRepo})
+	eng.handleTerminalExit(term.ExitSummary{TaskID: tReview.ID, Role: term.RoleAgent, IsAgent: true, Source: term.SourceTerminal, ExitCode: 0})
+	if got, _ := s.GetTask(tReview.ID); got.Status != store.StatusReview {
+		t.Fatalf("dirty clean exit: got %s, want review", got.Status)
+	}
+
+	// 2. Clean exit with no changes -> blocked
+	tNoChange, _ := s.CreateTask(store.CreateTaskInput{ProjectSlug: "proj", Title: "No change", Status: store.StatusRunning})
+	eng.handleTerminalExit(term.ExitSummary{TaskID: tNoChange.ID, Role: term.RoleAgent, IsAgent: true, Source: term.SourceTerminal, ExitCode: 0})
+	if got, _ := s.GetTask(tNoChange.ID); got.Status != store.StatusBlocked {
+		t.Fatalf("no-change clean exit: got %s, want blocked", got.Status)
+	}
+
+	// 3. Non-zero exit -> blocked
+	tFail, _ := s.CreateTask(store.CreateTaskInput{ProjectSlug: "proj", Title: "Crash", Status: store.StatusRunning})
+	eng.handleTerminalExit(term.ExitSummary{TaskID: tFail.ID, Role: term.RoleAgent, IsAgent: true, Source: term.SourceTerminal, ExitCode: 1})
+	if got, _ := s.GetTask(tFail.ID); got.Status != store.StatusBlocked {
+		t.Fatalf("non-zero exit: got %s, want blocked", got.Status)
+	}
+
+	// 4. Manual close while running -> blocked
+	tManual, _ := s.CreateTask(store.CreateTaskInput{ProjectSlug: "proj", Title: "Manual close", Status: store.StatusRunning})
+	eng.handleTerminalExit(term.ExitSummary{TaskID: tManual.ID, Role: term.RoleAgent, IsAgent: true, Source: term.SourceTerminal, Manual: true})
+	if got, _ := s.GetTask(tManual.ID); got.Status != store.StatusBlocked {
+		t.Fatalf("manual close: got %s, want blocked", got.Status)
+	}
+
+	// 5. Already moved to review by agent -> unchanged
+	tDone, _ := s.CreateTask(store.CreateTaskInput{ProjectSlug: "proj", Title: "Already review", Status: store.StatusReview})
+	eng.handleTerminalExit(term.ExitSummary{TaskID: tDone.ID, Role: term.RoleAgent, IsAgent: true, Source: term.SourceTerminal, ExitCode: 1})
+	if got, _ := s.GetTask(tDone.ID); got.Status != store.StatusReview {
+		t.Fatalf("already-review task should stay review, got %s", got.Status)
+	}
+}
+
+func TestWorkerPromptSharesCardUpdateInstructions(t *testing.T) {
+	interactive := WorkerPrompt("t_123", "proj", false)
+	for _, want := range []string{"kanban_show('t_123')", "kanban_update('t_123'", "kanban_block('t_123'", "status='waiting'", "status='review'"} {
+		if !strings.Contains(interactive, want) {
+			t.Fatalf("interactive prompt missing %q: %s", want, interactive)
+		}
+	}
+	if strings.Contains(interactive, "and exit") {
+		t.Fatalf("interactive prompt should not force exit: %s", interactive)
+	}
+
+	worker := WorkerPrompt("t_123", "proj", true)
+	if !strings.Contains(worker, "and exit") {
+		t.Fatalf("worker prompt should instruct to exit: %s", worker)
 	}
 }

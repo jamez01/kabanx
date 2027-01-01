@@ -258,3 +258,109 @@ func TestManagerEvictsExitedSessions(t *testing.T) {
 	m.mu.Unlock()
 	t.Fatalf("expected exited session to be evicted, got %d remaining", n)
 }
+
+func TestManagerActivityTrackingAndIdleSeconds(t *testing.T) {
+	var mu sync.Mutex
+	curTime := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		curTime = curTime.Add(d)
+		mu.Unlock()
+	}
+
+	var exits []ExitSummary
+	var exitMu sync.Mutex
+	m := NewManager(nil)
+	m.SetClock(nowFn)
+	m.SetOnExit(func(s ExitSummary) {
+		exitMu.Lock()
+		exits = append(exits, s)
+		exitMu.Unlock()
+	})
+	var agentPTY *fakePTY
+	m.cmdStart = func(cwd, bin string, args []string, cols, rows int) (ptyHandle, error) {
+		agentPTY = newFakePTY(cols, rows)
+		return agentPTY, nil
+	}
+
+	snap, err := m.StartCommand(CommandSpec{
+		TaskID:  "t_act",
+		Role:    RoleAgent,
+		Cwd:     t.TempDir(),
+		Label:   "Claude Code",
+		Source:  SourceTerminal,
+		IsAgent: true,
+		Bin:     "claude",
+		Cols:    80,
+		Rows:    24,
+	})
+	if err != nil {
+		t.Fatalf("StartCommand failed: %v", err)
+	}
+	if snap.Source != SourceTerminal || snap.StartedAt != curTime.Unix() || snap.IdleSeconds != 0 {
+		t.Fatalf("unexpected initial snapshot: %+v", snap)
+	}
+	if !m.HasRunningAgent("t_act") {
+		t.Fatalf("expected HasRunningAgent(t_act) == true")
+	}
+
+	// ANSI-only / whitespace output updates LastOutputAt and OutputBytes,
+	// but must NOT reset IdleSeconds (LastMeaningfulOutputAt unchanged).
+	advance(120 * time.Second)
+	agentPTY.out <- []byte("\x1b[32m\x1b[0m   \r\n")
+	time.Sleep(30 * time.Millisecond)
+
+	infos := m.ListSessionInfos()
+	if len(infos) != 1 {
+		t.Fatalf("expected 1 session info, got %d", len(infos))
+	}
+	if infos[0].OutputBytes == 0 || infos[0].LastOutputAt != nowFn().Unix() {
+		t.Fatalf("expected raw output timestamp and bytes updated: %+v", infos[0])
+	}
+	if infos[0].LastMeaningfulOutputAt != 0 || infos[0].IdleSeconds != 120 {
+		t.Fatalf("ANSI-only chunk should not reset idle timer: %+v", infos[0])
+	}
+
+	// Meaningful text resets IdleSeconds.
+	agentPTY.out <- []byte("working on task\r\n")
+	time.Sleep(30 * time.Millisecond)
+	infos = m.ListSessionInfos()
+	if infos[0].LastMeaningfulOutputAt != nowFn().Unix() || infos[0].IdleSeconds != 0 {
+		t.Fatalf("meaningful output should reset idle timer: %+v", infos[0])
+	}
+
+	// User input resets IdleSeconds.
+	advance(45 * time.Second)
+	if err := m.Write("t_act", RoleAgent, "hi\n"); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	<-agentPTY.in
+	infos = m.ListSessionInfos()
+	if infos[0].LastInputAt != nowFn().Unix() || infos[0].IdleSeconds != 0 {
+		t.Fatalf("user input should reset idle timer: %+v", infos[0])
+	}
+
+	// Manual stop triggers OnExit with Manual=true and output captured.
+	if err := m.Stop("t_act", RoleAgent); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if m.HasRunningAgent("t_act") {
+		t.Fatalf("expected HasRunningAgent(t_act) == false after Stop")
+	}
+	exitMu.Lock()
+	defer exitMu.Unlock()
+	if len(exits) != 1 {
+		t.Fatalf("expected 1 exit summary, got %d", len(exits))
+	}
+	if !exits[0].Manual || !exits[0].IsAgent || exits[0].Source != SourceTerminal {
+		t.Fatalf("unexpected exit summary: %+v", exits[0])
+	}
+	if !strings.Contains(exits[0].Output, "working on task") {
+		t.Fatalf("expected exit summary output to include ring contents, got %q", exits[0].Output)
+	}
+}

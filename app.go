@@ -860,10 +860,7 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 	}
 	prov := resolved.Provider
 
-	prompt := fmt.Sprintf(
-		"Working on task %s in project %s. Call kanban_show('%s') first to read requirements and any task_messages.",
-		detail.Task.ID, detail.Project.Slug, detail.Task.ID,
-	)
+	prompt := engine.WorkerPrompt(detail.Task.ID, detail.Project.Slug, false)
 	prompt = a.engine.AppendRolePrompt(prompt, store.RoleWorker)
 	allowedTools := a.engine.EffectiveAllowedTools(store.RoleWorker, detail.Project.AllowedTools, detail.Task.ExtraAllowedTools)
 	mcpCfgPath, _ := a.engine.WriteRoleMCPConfigPersistent(store.RoleWorker)
@@ -874,11 +871,12 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 		AllowedTools: allowedTools,
 		MCPConfig:    mcpCfgPath,
 	})
-	return a.term.StartCommand(term.CommandSpec{
+	snap, err := a.term.StartCommand(term.CommandSpec{
 		TaskID:  taskID,
 		Role:    term.RoleAgent,
 		Cwd:     target,
 		Label:   prov.Name,
+		Source:  term.SourceTerminal,
 		IsAgent: true,
 		Bin:     prov.Path,
 		Args:    args,
@@ -886,6 +884,20 @@ func (a *App) LaunchAgentTerminal(taskID string, cols, rows int) (term.Snapshot,
 		Rows:    rows,
 		Replace: false,
 	})
+	if err != nil {
+		return term.Snapshot{}, err
+	}
+	// Mark non-terminal cards as running while the interactive agent is working
+	// without dispatching through runWorker or incrementing attempts.
+	if detail.Task.Status != store.StatusRunning && !engine.IsTerminalStatus(detail.Task.Status) {
+		runningStatus := store.StatusRunning
+		if _, _, uErr := a.store.UpdateTask(taskID, store.UpdateTaskInput{
+			Status: &runningStatus,
+		}); uErr == nil {
+			a.emitBoard()
+		}
+	}
+	return snap, nil
 }
 
 // --- Quick Actions (OS Launchers) ---
